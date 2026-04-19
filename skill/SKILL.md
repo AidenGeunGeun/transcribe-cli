@@ -74,7 +74,7 @@ Use `--verify` when the local OCR pass leaves visible verification markers and t
 | Detail | Value |
 | --- | --- |
 | Remote provider | OpenRouter |
-| Default model | `google/gemini-2.5-pro` |
+| Default model | `google/gemini-3.1-flash-lite-preview` |
 | Key required | `OPENROUTER_API_KEY` |
 | Cost caveat | Adds network latency and paid remote calls |
 

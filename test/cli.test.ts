@@ -260,7 +260,7 @@ describe("CLI", () => {
         });
 
         expect(result.exitCode).toBe(0);
-        expect(result.stdout).toContain("replaced with remote verification via google/gemini-2.5-pro");
+        expect(result.stdout).toContain("replaced with remote verification via google/gemini-3.1-flash-lite-preview");
         expect(result.stdout).toContain("\\frac{a}{b}");
         expect(result.stderr).toContain("remote_calls=1/1");
     });

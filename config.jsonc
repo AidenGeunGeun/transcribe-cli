@@ -13,7 +13,7 @@
 
     "remote": {
         "provider": "openrouter",
-        "model": "google/gemini-2.5-pro",
+        "model": "google/gemini-3.1-flash-lite-preview",
         "max_regions": 50,
         "timeout_ms": 30000
     },

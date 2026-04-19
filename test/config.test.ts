@@ -75,7 +75,7 @@ describe("config", () => {
         writeFileSync(join(directory, "config.jsonc"), JSON.stringify({
             remote: {
                 provider: "openrouter",
-                model: "google/gemini-2.5-pro",
+                model: "google/gemini-3.1-flash-lite-preview",
                 max_regions: 12,
                 timeout_ms: 15_000,
             },
@@ -90,7 +90,7 @@ describe("config", () => {
         const loaded = loadTranscribeConfig(directory);
         expect(resolveRemoteVerifyConfig(loaded.config)).toEqual({
             provider: "openrouter",
-            model: "google/gemini-2.5-pro",
+            model: "google/gemini-3.1-flash-lite-preview",
             max_regions: 12,
             timeout_ms: 15_000,
         });

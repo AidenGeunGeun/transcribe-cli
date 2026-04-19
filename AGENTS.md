@@ -8,7 +8,7 @@
 - `PDF` inputs now use smart per-page routing: `TypeScript -> pdf-inspector -> native markdown for clean text pages, Python bridge -> glmocr SDK -> oMLX for scanned pages and math-dense text pages`.
 - Document images still use one OCR path only: `TypeScript -> Python bridge -> glmocr SDK -> oMLX`.
 - Verification markers stay in-band as HTML comments so suspicious OCR is visible instead of silently hidden.
-- `--verify` can retry flagged OCR-backed regions through OpenRouter `google/gemini-2.5-pro`.
+- `--verify` can retry flagged OCR-backed regions through OpenRouter `google/gemini-3.1-flash-lite-preview`.
 - Local files only. URL input is not part of the shipped tool surface.
 
 ## Setup
@@ -91,7 +91,7 @@ transcribe-cli /tmp/omlx-test.png
    Formula compile checks, pipe-table structure checks, suspicious-text heuristics
 
 4. Retry flagged OCR regions when requested
-   --verify -> OpenRouter google/gemini-2.5-pro
+   --verify -> OpenRouter google/gemini-3.1-flash-lite-preview
 
 5. Assemble and report
    PDF page stitching, visible HTML markers, stderr meter lines
@@ -149,7 +149,7 @@ The TypeScript side reads a PDF once, keeps the buffer for pdf-inspector, and se
 ## `--verify`
 
 - `--verify` only targets flagged OCR-backed regions that still have bbox metadata from glmocr.
-- Remote retries go to OpenRouter `google/gemini-2.5-pro` with one call per flagged region, capped by `remote.max_regions` (`50` by default).
+- Remote retries go to OpenRouter `google/gemini-3.1-flash-lite-preview` with one call per flagged region, capped by `remote.max_regions` (`50` by default).
 - Each call times out after 30 seconds.
 - Successful retries are visible in the markdown with a replacement comment.
 - Failed retries stay visible with `<!-- transcribe-cli: region failed local and remote verification -->` plus both local and remote outputs when available.
@@ -237,7 +237,6 @@ The TypeScript side reads a PDF once, keeps the buffer for pdf-inspector, and se
 
 ## Backlog
 
-- **Verify the `--verify` remote retry leg end-to-end.** Phase 6 did not exercise the real OpenRouter call because `OPENROUTER_API_KEY` was absent from the test environment. The code path is intact and the flagged-region gate behaves correctly, but the actual Gemini 2.5 Pro retry has not been re-measured since Phase 4. When `OPENROUTER_API_KEY` is set, run `transcribe-cli --verify /tmp/transcribe-tests/attention.pdf` and confirm at least one flagged region either gets replaced or ends up with the `region failed local and remote verification` marker.
 - **Add a hybrid `json-result-path` regression test.** The auditor noted that no dedicated test asserts the `json-result-path` stderr line, after a hybrid classify-plus-OCR run, points at the merged metadata file rather than the subset bridge file. Small regression guard worth adding.
 
 ## Code Style

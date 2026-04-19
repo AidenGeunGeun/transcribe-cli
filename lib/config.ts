@@ -19,7 +19,7 @@ export const DEFAULT_BACKEND_CONFIG: BackendConfig = {
 
 export const DEFAULT_REMOTE_VERIFY_CONFIG: RemoteVerifyConfig = {
     provider: "openrouter",
-    model: "google/gemini-2.5-pro",
+    model: "google/gemini-3.1-flash-lite-preview",
     max_regions: 50,
     timeout_ms: 30_000,
 };
