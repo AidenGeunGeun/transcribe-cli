@@ -12,7 +12,7 @@ export async function cropRegionWithPython(options: RegionCropOptions): Promise<
     if (!existsSync(pythonPath) || !existsSync(cropScriptPath)) {
         throw new TranscribeError(
             "BRIDGE_UNAVAILABLE",
-            "transcribe-cli: region cropping is unavailable because the Python bridge is not fully set up. See packages/transcribe-cli/AGENTS.md.",
+            "transcribe-cli: region cropping is unavailable because the Python bridge is not fully set up. See `AGENTS.md`.",
         );
     }
 

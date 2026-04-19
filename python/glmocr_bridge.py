@@ -99,7 +99,7 @@ def load_glmocr_components() -> Dict[str, Any]:
     except Exception as error:
         fail(
             EXIT_BRIDGE_UNAVAILABLE,
-            'transcribe-cli: glmocr is not installed in packages/transcribe-cli/.venv. Activate the venv and run `uv pip install "glmocr[selfhosted]"`.'
+            'transcribe-cli: glmocr is not installed in `.venv`. Activate the venv and run `uv pip install "glmocr[selfhosted]"`.'
             f" ({clean_message(str(error))})",
         )
 
@@ -183,7 +183,10 @@ def run_glmocr(
 
         if input_kind == "pdf":
             markdown, metadata = transcribe_pdf_with_public_parse(
-                parser, input_path, backend, glmocr
+                parser,
+                input_path,
+                backend,
+                glmocr,
             )
             emit_bridge_output(markdown, metadata)
             return
@@ -269,6 +272,40 @@ def inspect_pdf(input_path: Path, open_pdf: Any) -> int:
             doc.close()
 
 
+def resolve_requested_pdf_pages(total_pages: int, backend: Dict[str, Any]) -> list[int]:
+    raw_pages = backend.get("page_numbers")
+    if raw_pages is None:
+        return list(range(1, total_pages + 1))
+
+    if not isinstance(raw_pages, list):
+        fail(
+            EXIT_BRIDGE_FAILED,
+            "transcribe-cli: internal error: backend.page_numbers must be an array of page numbers.",
+        )
+
+    requested_pages: list[int] = []
+    seen_pages: set[int] = set()
+    for page_number in raw_pages:
+        if type(page_number) is not int or page_number < 1 or page_number > total_pages:
+            fail(
+                EXIT_BRIDGE_FAILED,
+                "transcribe-cli: internal error: backend.page_numbers must contain valid 1-based page numbers.",
+            )
+        if page_number in seen_pages:
+            continue
+        requested_pages.append(page_number)
+        seen_pages.add(page_number)
+
+    if not requested_pages:
+        fail(
+            EXIT_BRIDGE_FAILED,
+            "transcribe-cli: internal error: backend.page_numbers must not be empty.",
+        )
+
+    requested_pages.sort()
+    return requested_pages
+
+
 def install_pdf_page_loader_hook(
     parser: Any, glmocr: Dict[str, Any], progress: "PdfProgressState"
 ) -> None:
@@ -278,11 +315,8 @@ def install_pdf_page_loader_hook(
         doc = None
         try:
             doc = glmocr["open_pdf"](file_path)
-            end_page = page_loader._compute_end_page()
-            if end_page is None or end_page < 0 or end_page >= doc.page_count:
-                end_page = doc.page_count - 1
-
-            for page_index in range(0, end_page + 1):
+            for original_page in progress.active_pages:
+                page_index = original_page - 1
                 try:
                     page = doc.load_page(page_index)
                     image, _ = glmocr["render_page"](
@@ -293,12 +327,12 @@ def install_pdf_page_loader_hook(
                 except Exception as error:
                     emit_progress_lines(
                         progress.record_failure(
-                            page_index + 1, clean_message(str(error))
+                            original_page, clean_message(str(error))
                         )
                     )
                     continue
 
-                progress.record_render_success(page_index + 1)
+                progress.record_render_success(original_page)
                 yield image
         finally:
             if doc is not None:
@@ -368,7 +402,7 @@ def build_pdf_markdown(result: Any, progress: "PdfProgressState") -> str:
     }
 
     markdown_pages: list[str] = []
-    for original_page in range(1, progress.total_pages + 1):
+    for original_page in progress.active_pages:
         failure_reason = failed_pages.get(original_page)
         if failure_reason is not None:
             markdown_pages.append(
@@ -459,7 +493,9 @@ def transcribe_pdf_with_public_parse(
     backend: Dict[str, Any],
     glmocr: Dict[str, Any],
 ) -> tuple[str, Dict[str, Any]]:
-    progress = PdfProgressState(inspect_pdf(input_path, glmocr["open_pdf"]))
+    total_pages = inspect_pdf(input_path, glmocr["open_pdf"])
+    requested_pages = resolve_requested_pdf_pages(total_pages, backend)
+    progress = PdfProgressState(total_pages, requested_pages)
     install_pdf_page_loader_hook(parser, glmocr, progress)
     watcher_stop = threading.Event()
     watcher = threading.Thread(
@@ -480,6 +516,7 @@ def transcribe_pdf_with_public_parse(
             input_path,
             backend,
             glmocr,
+            requested_pages=requested_pages,
             emit_from_page=progress.next_page_to_emit,
         )
 
@@ -503,9 +540,13 @@ def transcribe_pdf_document(
     input_path: Path,
     backend: Dict[str, Any],
     glmocr: Dict[str, Any],
+    requested_pages: Optional[list[int]] = None,
     emit_from_page: int = 1,
 ) -> tuple[str, Dict[str, Any]]:
     total_pages = inspect_pdf(input_path, glmocr["open_pdf"])
+    pages_to_process = requested_pages or resolve_requested_pdf_pages(
+        total_pages, backend
+    )
     parser: Any = None
     doc = None
     markdown_pages: list[str] = []
@@ -518,8 +559,8 @@ def transcribe_pdf_document(
             parser = glmocr["GlmOcr"](mode="selfhosted")
         page_loader = parser._pipeline.page_loader
         doc = glmocr["open_pdf"](str(input_path))
-        for page_index in range(total_pages):
-            page_number = page_index + 1
+        for page_number in pages_to_process:
+            page_index = page_number - 1
             try:
                 page = doc.load_page(page_index)
                 image, _ = glmocr["render_page"](
@@ -814,12 +855,16 @@ def fail(code: int, message: str) -> NoReturn:
 
 
 class PdfProgressState:
-    def __init__(self, total_pages: int):
+    def __init__(self, total_pages: int, active_pages: Optional[list[int]] = None):
         self.total_pages = total_pages
+        self.active_pages = list(active_pages or range(1, total_pages + 1))
         self.successful_pages: list[int] = []
         self.failed_pages: dict[int, str] = {}
         self.completed_success_pages: set[int] = set()
-        self.next_page_to_emit = 1
+        self._next_emit_index = 0
+        self.next_page_to_emit = (
+            self.active_pages[0] if self.active_pages else total_pages + 1
+        )
         self._lock = threading.Lock()
 
     def record_render_success(self, original_page: int) -> None:
@@ -851,21 +896,26 @@ class PdfProgressState:
 
     def _drain_ready_lines_locked(self) -> list[str]:
         lines: list[str] = []
-        while self.next_page_to_emit <= self.total_pages:
-            page_number = self.next_page_to_emit
+        while self._next_emit_index < len(self.active_pages):
+            page_number = self.active_pages[self._next_emit_index]
             if page_number in self.failed_pages:
                 lines.append(
                     f"transcribe-cli: page {page_number}/{self.total_pages} failed: {self.failed_pages[page_number]}"
                 )
-                self.next_page_to_emit += 1
+                self._next_emit_index += 1
                 continue
 
             if page_number in self.completed_success_pages:
                 lines.append(f"transcribe-cli: page {page_number}/{self.total_pages}")
-                self.next_page_to_emit += 1
+                self._next_emit_index += 1
                 continue
 
             break
+
+        if self._next_emit_index < len(self.active_pages):
+            self.next_page_to_emit = self.active_pages[self._next_emit_index]
+        else:
+            self.next_page_to_emit = self.total_pages + 1
 
         return lines
 

@@ -56,7 +56,7 @@ describe("CLI", () => {
         expect(result.stdout).toContain("## Details");
     });
 
-    it("routes PDFs through the bridge in Phase 3", async () => {
+    it("routes PDFs through the OCR bridge when the fast path is unavailable", async () => {
         const directory = createTempDir();
         tempDirs.push(directory);
         const filePath = writePdfFixture(directory);
@@ -77,6 +77,7 @@ describe("CLI", () => {
         expect(result.stdout).toContain("## Abstract");
         expect(result.stderr).toContain("page 1/1");
         expect(result.stderr).toContain("format=pdf");
+        expect(result.stderr).toContain("pdf-type=");
     });
 
     it("rejects GIF input with a clear document-format message", async () => {
@@ -142,7 +143,7 @@ describe("CLI", () => {
         expect(help.stdout).toContain(".webp");
         expect(help.stdout).not.toContain(".gif");
         expect(version.exitCode).toBe(0);
-        expect(version.stdout.trim()).toBe("0.1.0");
+        expect(version.stdout.trim()).toBe("0.2.0");
     });
 
     it("does not require an OpenRouter key when --verify finds no flagged regions", async () => {

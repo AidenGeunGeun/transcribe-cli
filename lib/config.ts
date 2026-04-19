@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 import { TranscribeError } from "./errors.js";
-import type { BackendConfig, RemoteVerifyConfig, VerificationConfig } from "./types.js";
+import type { BackendConfig, ClassifyConfig, RemoteVerifyConfig, VerificationConfig } from "./types.js";
 
 export interface LoadedTranscribeConfig {
     configPath: string;
@@ -29,6 +29,11 @@ export const DEFAULT_VERIFICATION_CONFIG: VerificationConfig = {
     table_structure: true,
     text_heuristics: true,
     long_text_min_chars: 50,
+};
+
+export const DEFAULT_CLASSIFY_CONFIG: ClassifyConfig = {
+    enabled: true,
+    math_density_threshold: 0.55,
 };
 
 export function loadTranscribeConfig(packageRoot: string, env: NodeJS.ProcessEnv = process.env): LoadedTranscribeConfig {
@@ -140,6 +145,24 @@ export function resolveVerificationConfig(config: Record<string, unknown>): Veri
     };
 }
 
+export function resolveClassifyConfig(config: Record<string, unknown>): ClassifyConfig {
+    const rawClassify = config.classify;
+
+    if (rawClassify === undefined) {
+        return { ...DEFAULT_CLASSIFY_CONFIG };
+    }
+
+    if (!isRecord(rawClassify)) {
+        throw new TranscribeError("INVALID_CONFIG", "transcribe-cli: config classify must be a JSON object.");
+    }
+
+    return {
+        enabled: readOptionalBoolean(rawClassify.enabled, "classify.enabled") ?? DEFAULT_CLASSIFY_CONFIG.enabled,
+        math_density_threshold: readOptionalNumberInRange(rawClassify.math_density_threshold, "classify.math_density_threshold", 0, 1)
+            ?? DEFAULT_CLASSIFY_CONFIG.math_density_threshold,
+    };
+}
+
 function stripJsonComments(source: string): string {
     let result = "";
     let inString = false;
@@ -239,4 +262,19 @@ function readOptionalPath(value: unknown, key: string): string | undefined {
     }
 
     return parsed;
+}
+
+function readOptionalNumberInRange(value: unknown, key: string, minExclusive: number, maxInclusive: number): number | undefined {
+    if (value === undefined) {
+        return undefined;
+    }
+
+    if (typeof value !== "number" || !Number.isFinite(value) || value <= minExclusive || value > maxInclusive) {
+        throw new TranscribeError(
+            "INVALID_CONFIG",
+            `transcribe-cli: config ${key} must be a number greater than ${minExclusive} and at most ${maxInclusive}.`,
+        );
+    }
+
+    return value;
 }

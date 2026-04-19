@@ -90,8 +90,12 @@ describe("acceptance integration", () => {
         expect(result.stdout).toContain("\n\n---\n\n");
         expect(result.stdout).toContain("<!-- transcribe-cli: formula did not compile:");
         expect(result.stdout).toMatch(/!\[[^\]]*\]\(imgs\//);
-        expect(result.stderr).toMatch(/transcribe-cli: page 1\/\d+/);
+        expect(result.stderr).toMatch(/transcribe-cli: page \d+\/\d+/);
         expect(result.stderr).toContain("format=pdf");
+        expect(result.stderr).toContain("pdf-type=TextBased");
+        expect(result.stderr).toMatch(/native-pages=([1-9]|1\d)/);
+        expect(result.stderr).toMatch(/ocr-pages=([1-9]|1\d)/);
+        expect(result.stderr).toMatch(/math-escalated-pages=([1-9]|1\d)/);
         expect(result.stderr).toMatch(/merged_paragraphs=([2-9]|\d{2,})|merged_tables=([1-9]|\d{2,})/);
     }, 360_000);
 

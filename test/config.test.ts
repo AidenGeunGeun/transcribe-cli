@@ -3,10 +3,12 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
     DEFAULT_BACKEND_CONFIG,
+    DEFAULT_CLASSIFY_CONFIG,
     DEFAULT_REMOTE_VERIFY_CONFIG,
     DEFAULT_VERIFICATION_CONFIG,
     loadTranscribeConfig,
     resolveBackendConfig,
+    resolveClassifyConfig,
     resolveRemoteVerifyConfig,
     resolveVerificationConfig,
 } from "../lib/config.js";
@@ -23,6 +25,7 @@ describe("config", () => {
 
     it("uses the current backend defaults when backend config is missing", () => {
         expect(resolveBackendConfig({})).toEqual(DEFAULT_BACKEND_CONFIG);
+        expect(resolveClassifyConfig({})).toEqual(DEFAULT_CLASSIFY_CONFIG);
         expect(resolveRemoteVerifyConfig({})).toEqual(DEFAULT_REMOTE_VERIFY_CONFIG);
         expect(resolveVerificationConfig({})).toEqual(DEFAULT_VERIFICATION_CONFIG);
     });
@@ -96,6 +99,24 @@ describe("config", () => {
             table_structure: true,
             text_heuristics: false,
             long_text_min_chars: 80,
+        });
+    });
+
+    it("parses classify config overrides", () => {
+        const directory = createTempDir();
+        tempDirs.push(directory);
+
+        writeFileSync(join(directory, "config.jsonc"), JSON.stringify({
+            classify: {
+                enabled: false,
+                math_density_threshold: 0.72,
+            },
+        }, null, 2));
+
+        const loaded = loadTranscribeConfig(directory);
+        expect(resolveClassifyConfig(loaded.config)).toEqual({
+            enabled: false,
+            math_density_threshold: 0.72,
         });
     });
 });

@@ -1,5 +1,5 @@
 {
-    "phase": 4,
+    "phase": 6,
     "deterministic_formats": ["docx", "xlsx", "hwp", "hwpx"],
 
     // PDFs and document images use the local oMLX server through the glmocr Python SDK.
@@ -16,6 +16,13 @@
         "model": "google/gemini-2.5-pro",
         "max_regions": 50,
         "timeout_ms": 30000
+    },
+
+    // PDF classification stays on by default. The fast native path is used for clean text pages,
+    // while scanned pages and math-dense text pages still go through GLM-OCR.
+    "classify": {
+        "enabled": true,
+        "math_density_threshold": 0.55
     },
 
     "verification": {

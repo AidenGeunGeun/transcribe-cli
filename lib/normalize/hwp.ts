@@ -17,7 +17,7 @@ export async function transcribeHwp(filePath: string): Promise<string> {
         if (error instanceof Error && /Cannot find package 'kordoc'/.test(error.message)) {
             throw new TranscribeError(
                 "MISSING_KORDOC",
-                "transcribe-cli: kordoc is missing from this workspace. Run npm install in the monorepo root.",
+                "transcribe-cli: kordoc is missing from this repo. Run `npm install` in the transcribe-cli directory.",
             );
         }
 

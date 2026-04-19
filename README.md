@@ -1,15 +1,20 @@
 # transcribe-cli
 
-Local document-to-markdown CLI for papers, theses, lecture notes, spreadsheets, and scanned document images. Deterministic formats stay deterministic, PDFs and images go through local GLM-OCR on oMLX, and suspicious OCR output is marked instead of silently trusted.
+Local document-to-markdown CLI for papers, theses, lecture notes, spreadsheets, and scanned document images.
+
+- Deterministic formats stay deterministic.
+- PDFs are now classified up front and routed per page: clean text pages use `@firecrawl/pdf-inspector`, while scanned pages and math-dense text pages still use local GLM-OCR on oMLX.
+- Suspicious OCR output is marked instead of silently trusted.
 
 Local files only. This tool does not fetch URLs or scrape webpages.
 
 ## Install
 
-From `~/projects/agents/tools`:
+From the `transcribe-cli` repo root:
 
 ```bash
-packages/transcribe-cli/scripts/install.sh
+npm install
+scripts/install.sh
 ```
 
 That script builds the CLI when needed, then creates:
@@ -17,7 +22,7 @@ That script builds the CLI when needed, then creates:
 - `~/.local/bin/transcribe-cli`
 - `~/.config/oco/skills/transcribe-cli/SKILL.md`
 
-Setup details for `pandoc`, the package-local Python bridge, and oMLX live in `packages/transcribe-cli/AGENTS.md`.
+Setup details for `pandoc`, the package-local Python bridge, oMLX, and PDF routing live in `AGENTS.md`.
 
 ## Usage
 
@@ -32,7 +37,9 @@ What comes back:
 
 - Markdown on stdout
 - A final meter line on stderr
-- `imgs/` figure paths in the markdown when GLM-OCR extracts images from a PDF or document image run
+- `imgs/` figure paths in the markdown when OCR handled those regions
+
+For PDF runs the stderr meter also reports the routing choice with `pdf-type`, `classify-time`, `native-pages`, `ocr-pages`, and `math-escalated-pages`.
 
 `--verify` only kicks in for flagged OCR-backed regions and requires `OPENROUTER_API_KEY`.
 
@@ -40,7 +47,7 @@ What comes back:
 
 | Input | Path | Model used | Notes |
 | --- | --- | --- | --- |
-| PDF | Python bridge -> glmocr SDK -> oMLX | Yes | Cross-page assembly, verification markers, optional `--verify` retry |
+| PDF | `pdf-inspector` for native pages, GLM-OCR bridge for OCR pages | Only on OCR pages | Per-page routing, cross-page assembly, verification markers, optional `--verify` retry on OCR-backed regions |
 | DOCX | `pandoc` | No | Local deterministic conversion |
 | XLSX | SheetJS | No | One markdown table block per sheet |
 | HWP | `kordoc` | No | Local deterministic conversion |
@@ -54,8 +61,7 @@ What comes back:
 
 ## More Detail
 
-- Setup, architecture, troubleshooting, and maintenance risks: `packages/transcribe-cli/AGENTS.md`
-- Design rationale: `specs/transcribe-cli.md`
+- Setup, architecture, troubleshooting, and maintenance risks: `AGENTS.md`
 
 ## License
 

@@ -24,6 +24,21 @@ export function writePdfFixture(directory: string, fileName = "sample.pdf"): str
     return writeFile(directory, fileName, Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n", "utf-8"));
 }
 
+export function writeTextPdfFixture(directory: string, fileName = "prose.pdf"): string {
+    const sourceParagraphs = [
+        "The voyage archive preserves mission logs, letters, and planning notes from crews who kept the probes alive for decades.",
+        "Each page reads like plain narrative prose, with complete sentences, modest punctuation, and no formulas, tables, or variable names.",
+        "Readers can follow the story from launch preparation through quiet maintenance years without needing diagrams or symbolic notation.",
+        "The pages are intentionally boring in the best possible way: they are steady paragraphs of human writing that should never need OCR.",
+    ];
+    const wrappedLines = Array.from({ length: 14 }, (_, index) => sourceParagraphs[index % sourceParagraphs.length])
+        .flatMap((paragraph) => [...wrapText(paragraph, 88), ""])
+        .filter((line, index, lines) => !(line === "" && lines[index - 1] === ""));
+    const pages = chunkLines(wrappedLines, 18).slice(0, 3);
+
+    return writeFile(directory, fileName, buildTextPdfBuffer(pages));
+}
+
 export function writePngFixture(directory: string, fileName = "sample.png"): string {
     return writeFile(
         directory,
@@ -118,6 +133,96 @@ export function writeBridgeMetadataFixture(directory: string, metadata: BridgeMe
     const filePath = join(directory, fileName);
     writeFileSync(filePath, JSON.stringify(metadata, null, 2));
     return filePath;
+}
+
+function buildTextPdfBuffer(pages: string[][]): Buffer {
+    const pageCount = pages.length;
+    const pageObjectNumbers = Array.from({ length: pageCount }, (_, index) => index + 3);
+    const contentObjectNumbers = Array.from({ length: pageCount }, (_, index) => index + 3 + pageCount);
+    const fontObjectNumber = 3 + (pageCount * 2);
+    const objects: string[] = [];
+
+    objects.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+    objects.push(`2 0 obj\n<< /Type /Pages /Count ${pageCount} /Kids [${pageObjectNumbers.map((number) => `${number} 0 R`).join(" ")}] >>\nendobj\n`);
+
+    for (let index = 0; index < pageCount; index += 1) {
+        objects.push(
+            `${pageObjectNumbers[index]} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontObjectNumber} 0 R >> >> /Contents ${contentObjectNumbers[index]} 0 R >>\nendobj\n`,
+        );
+    }
+
+    for (let index = 0; index < pageCount; index += 1) {
+        const stream = buildPdfTextStream(pages[index] ?? []);
+        objects.push(
+            `${contentObjectNumbers[index]} 0 obj\n<< /Length ${Buffer.byteLength(stream, "ascii")} >>\nstream\n${stream}\nendstream\nendobj\n`,
+        );
+    }
+
+    objects.push(`${fontObjectNumber} 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n`);
+
+    let pdf = "%PDF-1.4\n";
+    const offsets: number[] = [0];
+    for (const object of objects) {
+        offsets.push(Buffer.byteLength(pdf, "ascii"));
+        pdf += object;
+    }
+
+    const xrefOffset = Buffer.byteLength(pdf, "ascii");
+    pdf += `xref\n0 ${objects.length + 1}\n`;
+    pdf += "0000000000 65535 f \n";
+    for (let index = 1; index < offsets.length; index += 1) {
+        pdf += `${String(offsets[index]).padStart(10, "0")} 00000 n \n`;
+    }
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+
+    return Buffer.from(pdf, "ascii");
+}
+
+function buildPdfTextStream(lines: string[]): string {
+    const commands = ["BT", "/F1 12 Tf", "14 TL", "72 744 Td"];
+    for (const line of lines) {
+        commands.push(`(${escapePdfText(line)}) Tj`);
+        commands.push("T*");
+    }
+    commands.push("ET");
+    return commands.join("\n");
+}
+
+function escapePdfText(value: string): string {
+    return value.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+}
+
+function wrapText(text: string, maxColumns: number): string[] {
+    const words = text.trim().split(/\s+/);
+    const lines: string[] = [];
+    let current = "";
+
+    for (const word of words) {
+        const candidate = current.length === 0 ? word : `${current} ${word}`;
+        if (candidate.length <= maxColumns) {
+            current = candidate;
+            continue;
+        }
+
+        if (current.length > 0) {
+            lines.push(current);
+        }
+        current = word;
+    }
+
+    if (current.length > 0) {
+        lines.push(current);
+    }
+
+    return lines;
+}
+
+function chunkLines(lines: string[], pageSize: number): string[][] {
+    const pages: string[][] = [];
+    for (let index = 0; index < lines.length; index += pageSize) {
+        pages.push(lines.slice(index, index + pageSize));
+    }
+    return pages;
 }
 
 function writeFile(directory: string, fileName: string, contents: Buffer): string {

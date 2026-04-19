@@ -22,6 +22,11 @@ export interface VerificationConfig {
     long_text_min_chars: number;
 }
 
+export interface ClassifyConfig {
+    enabled: boolean;
+    math_density_threshold: number;
+}
+
 export interface RemoteVerifyConfig {
     provider: "openrouter";
     model: string;
@@ -70,6 +75,7 @@ export interface BridgeRunOptions {
     bridgePath: string;
     inputPath: string;
     backend: BackendConfig;
+    pageNumbers?: number[];
     onProgressLine?: (line: string) => void;
 }
 
@@ -79,6 +85,15 @@ export interface BridgeRunResult {
     markdown: string;
     stderr: string;
     jsonPath?: string;
+    pdfRouting?: PdfRoutingInfo;
+}
+
+export interface PdfRoutingInfo {
+    pdfType: "TextBased" | "Scanned" | "ImageBased" | "Mixed";
+    classifyTimeMs: number;
+    nativePages: number;
+    ocrPages: number;
+    mathEscalatedPages: number;
 }
 
 export interface BridgeRegionJson {

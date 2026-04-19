@@ -17,6 +17,7 @@ export async function transcribeWithBridge(options: {
     filePath: string;
     packageRoot: string;
     backend: BackendConfig;
+    pageNumbers?: number[];
     runner?: BridgeRunner;
     onProgressLine?: (line: string) => void;
 }): Promise<BridgeRunResult> {
@@ -29,7 +30,7 @@ export async function transcribeWithBridge(options: {
     if (!existsSync(bridgePath)) {
         throw new TranscribeError(
             "BRIDGE_UNAVAILABLE",
-            "transcribe-cli: Python bridge is missing at packages/transcribe-cli/python/glmocr_bridge.py.",
+            "transcribe-cli: Python bridge is missing at python/glmocr_bridge.py.",
         );
     }
 
@@ -39,6 +40,7 @@ export async function transcribeWithBridge(options: {
             bridgePath,
             inputPath: options.filePath,
             backend: options.backend,
+            pageNumbers: options.pageNumbers,
             onProgressLine: options.onProgressLine,
         });
 
@@ -67,7 +69,14 @@ export async function transcribeWithBridge(options: {
 
 export function runBridge(options: BridgeRunOptions): Promise<CommandResult> {
     return new Promise((resolve, reject) => {
-        const child = spawn(options.pythonPath, [options.bridgePath, options.inputPath, JSON.stringify(options.backend)], {
+        const child = spawn(options.pythonPath, [
+            options.bridgePath,
+            options.inputPath,
+            JSON.stringify({
+                ...options.backend,
+                ...(options.pageNumbers && options.pageNumbers.length > 0 ? { page_numbers: options.pageNumbers } : {}),
+            }),
+        ], {
             stdio: ["ignore", "pipe", "pipe"],
         });
 
@@ -198,6 +207,6 @@ function normalizeMarkdown(markdown: string): string {
 function buildBridgeSetupError(): TranscribeError {
     return new TranscribeError(
         "BRIDGE_UNAVAILABLE",
-        "transcribe-cli: Python bridge is not set up. Run `uv venv --python 3.12 --seed .venv`, then install `glmocr[selfhosted]`. See packages/transcribe-cli/AGENTS.md.",
+        "transcribe-cli: Python bridge is not set up. Run `uv venv --python 3.12 --seed .venv`, then install `glmocr[selfhosted]`. See `AGENTS.md`.",
     );
 }

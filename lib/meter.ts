@@ -1,8 +1,17 @@
-import type { PostProcessStats, SupportedFormat } from "./types.js";
+import type { PdfRoutingInfo, PostProcessStats, SupportedFormat } from "./types.js";
 
-export function formatMeter(format: SupportedFormat, elapsedMs: number, stats: PostProcessStats, verifyRequested: boolean): string {
+export function formatMeter(
+    format: SupportedFormat,
+    elapsedMs: number,
+    stats: PostProcessStats,
+    verifyRequested: boolean,
+    pdfRouting?: PdfRoutingInfo,
+): string {
+    const baseLine = `transcribe-cli: format=${format} | flags=${stats.totalFlags} | merged_paragraphs=${stats.mergedParagraphs} | merged_tables=${stats.mergedTables} | elapsed=${formatElapsed(elapsedMs)}`;
     const lines = [
-        `transcribe-cli: format=${format} | flags=${stats.totalFlags} | merged_paragraphs=${stats.mergedParagraphs} | merged_tables=${stats.mergedTables} | elapsed=${formatElapsed(elapsedMs)}`,
+        format === "pdf" && pdfRouting
+            ? `${baseLine} | pdf-type=${pdfRouting.pdfType} | classify-time=${pdfRouting.classifyTimeMs}ms | native-pages=${pdfRouting.nativePages} | ocr-pages=${pdfRouting.ocrPages} | math-escalated-pages=${pdfRouting.mathEscalatedPages}`
+            : baseLine,
     ];
 
     if (verifyRequested) {

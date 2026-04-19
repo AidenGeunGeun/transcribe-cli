@@ -1,11 +1,12 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { buildUnsupportedFormatMessage, detectFormat } from "./format-detect.js";
-import { loadTranscribeConfig, resolveBackendConfig, resolveRemoteVerifyConfig, resolveVerificationConfig } from "./config.js";
+import { loadTranscribeConfig, resolveBackendConfig, resolveClassifyConfig, resolveRemoteVerifyConfig, resolveVerificationConfig } from "./config.js";
 import { formatMeter } from "./meter.js";
 import { transcribeDocx } from "./normalize/docx.js";
 import { transcribeHwp } from "./normalize/hwp.js";
 import { transcribeWithBridge } from "./normalize/image.js";
+import { transcribePdfWithRouting } from "./normalize/pdf.js";
 import { transcribeXlsx } from "./normalize/xlsx.js";
 import { TranscribeError, toTranscribeError } from "./errors.js";
 import { postProcessMarkdown } from "./postprocess.js";
@@ -44,6 +45,7 @@ export async function runCli(options: RunCliOptions): Promise<CliExecutionResult
 
         const loadedConfig = loadTranscribeConfig(packageRoot, env);
         const backendConfig = resolveBackendConfig(loadedConfig.config);
+        const classifyConfig = resolveClassifyConfig(loadedConfig.config);
         const verificationConfig = resolveVerificationConfig(loadedConfig.config);
         const remoteConfig = resolveRemoteVerifyConfig(loadedConfig.config);
 
@@ -70,15 +72,25 @@ export async function runCli(options: RunCliOptions): Promise<CliExecutionResult
             throw new TranscribeError("UNSUPPORTED_FORMAT", buildUnsupportedFormatMessage(detected));
         }
 
-        const bridgeResult = detected.format === "image" || detected.format === "pdf"
-            ? await transcribeWithBridge({
+        const bridgeResult = detected.format === "pdf"
+            ? await transcribePdfWithRouting({
                 filePath: inputPath,
+                buffer,
                 packageRoot,
                 backend: backendConfig,
+                classifyConfig,
                 runner: options.bridgeRunner,
                 onProgressLine: options.bridgeProgressWriter,
             })
-            : null;
+            : detected.format === "image"
+                ? await transcribeWithBridge({
+                    filePath: inputPath,
+                    packageRoot,
+                    backend: backendConfig,
+                    runner: options.bridgeRunner,
+                    onProgressLine: options.bridgeProgressWriter,
+                })
+                : null;
         const rawMarkdown = bridgeResult
             ? bridgeResult.markdown
             : await transcribeByFormat({
@@ -104,7 +116,7 @@ export async function runCli(options: RunCliOptions): Promise<CliExecutionResult
         return {
             exitCode: 0,
             stdout: withTrailingNewline(postProcessed.markdown),
-            stderr: `${bridgeStderr}${formatMeter(detected.format, elapsedMs, postProcessed.stats, request.verify === true)}\n`,
+            stderr: `${bridgeStderr}${formatMeter(detected.format, elapsedMs, postProcessed.stats, request.verify === true, bridgeResult?.pdfRouting)}\n`,
         };
     } catch (error) {
         const transcribeError = toTranscribeError(error);

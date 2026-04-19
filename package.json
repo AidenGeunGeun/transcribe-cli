@@ -1,6 +1,6 @@
 {
     "name": "@opencode/transcribe-cli",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Document-to-markdown CLI for deterministic formats and raw image OCR",
     "type": "module",
     "main": "./dist/cli.js",
@@ -26,8 +26,7 @@
     },
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/AidenGeunGeun/agent-tools.git",
-        "directory": "packages/transcribe-cli"
+        "url": "git+https://github.com/AidenGeunGeun/agent-tools.git"
     },
     "scripts": {
         "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
@@ -37,6 +36,7 @@
         "test:watch": "vitest"
     },
     "dependencies": {
+        "@firecrawl/pdf-inspector": "^1.2.0",
         "katex": "^0.16.45",
         "kordoc": "^2.4.0",
         "xlsx": "^0.18.5"
