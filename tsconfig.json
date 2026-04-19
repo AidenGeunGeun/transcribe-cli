@@ -1,0 +1,20 @@
+{
+    "compilerOptions": {
+        "target": "ES2022",
+        "module": "node16",
+        "lib": ["ES2023"],
+        "moduleResolution": "node16",
+        "resolveJsonModule": true,
+        "outDir": "./dist",
+        "rootDir": ".",
+        "strict": true,
+        "esModuleInterop": true,
+        "skipLibCheck": true,
+        "declaration": true,
+        "declarationMap": true,
+        "sourceMap": true,
+        "types": ["node"]
+    },
+    "include": ["cli.ts", "lib/**/*"],
+    "exclude": ["node_modules", "dist", "test"]
+}

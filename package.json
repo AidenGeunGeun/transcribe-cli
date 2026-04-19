@@ -1,0 +1,59 @@
+{
+    "name": "@opencode/transcribe-cli",
+    "version": "0.1.0",
+    "description": "Document-to-markdown CLI for deterministic formats and raw image OCR",
+    "type": "module",
+    "main": "./dist/cli.js",
+    "bin": {
+        "transcribe-cli": "./dist/cli.js"
+    },
+    "exports": {
+        ".": {
+            "types": "./dist/cli.d.ts",
+            "import": "./dist/cli.js"
+        },
+        "./package.json": "./package.json"
+    },
+    "files": [
+        "dist/",
+        "python/",
+        "config.jsonc",
+        "scripts/",
+        "skill/"
+    ],
+    "engines": {
+        "node": ">=18.0.0"
+    },
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/AidenGeunGeun/agent-tools.git",
+        "directory": "packages/transcribe-cli"
+    },
+    "scripts": {
+        "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
+        "build": "npm run clean && tsc && chmod +x dist/cli.js",
+        "typecheck": "tsc --noEmit",
+        "test": "vitest run",
+        "test:watch": "vitest"
+    },
+    "dependencies": {
+        "katex": "^0.16.45",
+        "kordoc": "^2.4.0",
+        "xlsx": "^0.18.5"
+    },
+    "devDependencies": {
+        "@types/node": "^25.1.0",
+        "typescript": "^5.9.3",
+        "vitest": "^4.1.0"
+    },
+    "license": "MIT",
+    "keywords": [
+        "markdown",
+        "transcription",
+        "docx",
+        "xlsx",
+        "hwp",
+        "hwpx",
+        "cli"
+    ]
+}

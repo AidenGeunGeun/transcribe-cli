@@ -1,0 +1,11 @@
+dist/
+node_modules/
+.venv/
+python/__pycache__/
+*.pyc
+.DS_Store
+.env
+*.log
+
+# User-produced artifacts (emitted to CWD/imgs when running the CLI)
+imgs/
