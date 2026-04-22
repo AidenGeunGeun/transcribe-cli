@@ -5,7 +5,11 @@ python/__pycache__/
 *.pyc
 .DS_Store
 .env
+.env.local
 *.log
 
 # User-produced artifacts (emitted to CWD/imgs when running the CLI)
 imgs/
+
+# Internal engineering specs (not for sharing)
+specs/
