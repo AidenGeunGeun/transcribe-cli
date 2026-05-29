@@ -1,7 +1,7 @@
 {
     "name": "@opencode/transcribe-cli",
-    "version": "0.2.0",
-    "description": "Document-to-markdown CLI for deterministic formats and raw image OCR",
+    "version": "0.3.0",
+    "description": "Local PDF-to-markdown CLI built on opendataloader-pdf, with deterministic CSV support",
     "type": "module",
     "main": "./dist/cli.js",
     "bin": {
@@ -16,17 +16,16 @@
     },
     "files": [
         "dist/",
-        "python/",
         "config.jsonc",
         "scripts/",
         "skill/"
     ],
     "engines": {
-        "node": ">=18.0.0"
+        "node": ">=20.19.0"
     },
     "repository": {
         "type": "git",
-        "url": "git+https://github.com/AidenGeunGeun/agent-tools.git"
+        "url": "git+https://github.com/AidenGeunGeun/transcribe-cli.git"
     },
     "scripts": {
         "clean": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
@@ -36,10 +35,7 @@
         "test:watch": "vitest"
     },
     "dependencies": {
-        "@firecrawl/pdf-inspector": "^1.2.0",
-        "katex": "^0.16.45",
-        "kordoc": "^2.4.0",
-        "xlsx": "^0.18.5"
+        "@opendataloader/pdf": "^2.4.7"
     },
     "devDependencies": {
         "@types/node": "^25.1.0",
@@ -50,10 +46,9 @@
     "keywords": [
         "markdown",
         "transcription",
-        "docx",
-        "xlsx",
-        "hwp",
-        "hwpx",
+        "pdf",
+        "pdf-to-markdown",
+        "csv",
         "cli"
     ]
 }

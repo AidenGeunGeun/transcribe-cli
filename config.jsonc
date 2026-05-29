@@ -1,34 +1,50 @@
 {
-    "phase": 6,
-    "deterministic_formats": ["docx", "xlsx", "hwp", "hwpx"],
+    // transcribe-cli runs PDFs through opendataloader-pdf and converts CSVs deterministically.
+    // These are the shipped defaults; every field is optional and falls back to a built-in default.
 
-    // PDFs and document images use the local oMLX server through the glmocr Python SDK.
-    "backend": {
-        "provider": "omlx",
-        "api_host": "localhost",
-        "api_port": 8000,
-        "api_path": "/v1/chat/completions",
-        "model": "GLM-OCR-bf16"
+    "engine": {
+        // Heavy backend for scanned pages, complex tables, and (with hybridMode "full") LaTeX formulas.
+        // "docling-fast" = default heavy mode. "off" = never use the backend (native Java only).
+        "hybrid": "docling-fast",
+
+        // "full" routes every page to the AI backend and unlocks formula + figure descriptions.
+        // "auto" only escalates complex pages (faster, but no LaTeX formula extraction).
+        "hybridMode": "full",
+
+        // The auto-managed backend is started/reused on this host:port. The CLI keeps it warm
+        // across runs, so only the first run pays the model-load cost.
+        "host": "127.0.0.1",
+        "port": 5002,
+
+        // First start downloads/loads models, so allow a generous readiness window.
+        "startupTimeoutMs": 180000,
+
+        // Per-conversion timeout handed to the backend. 0 = no timeout (large documents).
+        "requestTimeoutMs": 0,
+
+        // Let the native Java pipeline finish a page if the backend errors mid-conversion.
+        "hybridFallback": false,
+
+        // Backend enrichments are OFF in the engine by default. We turn formula extraction ON so
+        // hybrid mode actually returns LaTeX equations. Picture descriptions use a VLM (slower), off by default.
+        "enrichFormula": true,
+        "enrichPictureDescription": false,
+
+        // The backend already OCRs scanned/image pages. forceOcr re-OCRs even pages that have embedded
+        // text (use only for PDFs with a bad text layer). ocrLang hints the OCR language, e.g. "ko,en".
+        "forceOcr": false,
+        // "ocrLang": "ko,en",
+
+        // Accelerator for the backend models. "cpu" is the default: on Apple Silicon the backend's own
+        // "auto" picks the GPU (MPS), which measured slower than CPU for typical PDFs, and OCR is
+        // CPU-bound regardless. Options: "cpu", "auto", "mps", "cuda", "xpu".
+        "device": "cpu",
     },
 
-    "remote": {
-        "provider": "openrouter",
-        "model": "google/gemini-3.1-flash-lite-preview",
-        "max_regions": 50,
-        "timeout_ms": 30000
-    },
-
-    // PDF classification stays on by default. The fast native path is used for clean text pages,
-    // while scanned pages and math-dense text pages still go through GLM-OCR.
-    "classify": {
-        "enabled": true,
-        "math_density_threshold": 0.55
-    },
-
-    "verification": {
-        "formula_render": true,
-        "table_structure": true,
-        "text_heuristics": true,
-        "long_text_min_chars": 50
+    "images": {
+        // "external" saves figures next to the input in a <name>.imgs folder and links them in the
+        // markdown. "embedded" inlines them as base64. "off" drops figures entirely.
+        "output": "external",
+        "format": "png"
     }
 }

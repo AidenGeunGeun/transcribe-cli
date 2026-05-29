@@ -1,22 +1,38 @@
 import { extname } from "node:path";
-import type { FileSignature, FormatDetectionResult, SupportedFormat } from "./types.js";
+import type { FileSignature, FormatDetectionResult } from "./types.js";
 
+const PDF_MAGIC = Buffer.from("%PDF-");
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const OLE_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-const PDF_MAGIC = Buffer.from("%PDF-");
-const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-const BMP_MAGIC = Buffer.from([0x42, 0x4d]);
-const RIFF_MAGIC = Buffer.from("RIFF", "ascii");
-const WEBP_MAGIC = Buffer.from("WEBP", "ascii");
 
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "tif", "tiff", "bmp", "webp"]);
-const GIF_UNSUPPORTED_REASON = "gif is not supported - animated formats are not document inputs";
+const CSV_EXTENSIONS = new Set(["csv", "tsv"]);
+
+/**
+ * Files we deliberately do not handle, mapped to the one-step conversion that makes
+ * them work. Word/HWP export to PDF; spreadsheets save as CSV.
+ */
+const CONVERSION_HINTS: Record<string, string> = {
+    doc: "export it to PDF from Word, then run that PDF",
+    docx: "export it to PDF from Word, then run that PDF",
+    hwp: "export it to PDF from the HWP app, then run that PDF",
+    hwpx: "export it to PDF from the HWP app, then run that PDF",
+    ppt: "export it to PDF, then run that PDF",
+    pptx: "export it to PDF, then run that PDF",
+    xls: "save it as CSV, then run that CSV",
+    xlsx: "save it as CSV, then run that CSV",
+    png: "this is an image; export the source document to PDF instead",
+    jpg: "this is an image; export the source document to PDF instead",
+    jpeg: "this is an image; export the source document to PDF instead",
+    tif: "this is an image; export the source document to PDF instead",
+    tiff: "this is an image; export the source document to PDF instead",
+    bmp: "this is an image; export the source document to PDF instead",
+    webp: "this is an image; export the source document to PDF instead",
+    gif: "this is an image; export the source document to PDF instead",
+};
 
 export function detectFormat(options: { filePath: string; buffer: Buffer }): FormatDetectionResult {
     const extension = normalizeExtension(options.filePath);
     const signature = detectSignature(options.buffer);
-    const zipFormat = signature === "zip" ? detectZipContainer(options.buffer) : null;
-    const hwpLike = signature === "ole" && looksLikeHwpOle(options.buffer);
 
     if (isUrlInput(options.filePath)) {
         return { format: "url", extension, signature };
@@ -24,56 +40,6 @@ export function detectFormat(options: { filePath: string; buffer: Buffer }): For
 
     if (signature === "pdf") {
         return { format: "pdf", extension, signature };
-    }
-
-    if (signature === "gif" || extension === "gif") {
-        return {
-            format: "unknown",
-            extension,
-            signature,
-            reason: GIF_UNSUPPORTED_REASON,
-        };
-    }
-
-    if (isImageSignature(signature)) {
-        return { format: "image", extension, signature };
-    }
-
-    if (signature === "zip") {
-        const zipBackedFormat = zipFormat ?? mapZipExtension(extension);
-        if (zipBackedFormat) {
-            return { format: zipBackedFormat, extension, signature };
-        }
-    }
-
-    if (hwpLike || extension === "hwp") {
-        if (signature === "ole" || hwpLike) {
-            return { format: "hwp", extension, signature };
-        }
-
-        return {
-            format: "unknown",
-            extension,
-            signature,
-            reason: "the file contents do not match the .hwp extension",
-        };
-    }
-
-    if (extension === "docx" || extension === "xlsx" || extension === "hwpx") {
-        if (signature !== "zip") {
-            return {
-                format: "unknown",
-                extension,
-                signature,
-                reason: `the file contents do not match the .${extension} extension`,
-            };
-        }
-
-        return {
-            format: extension,
-            extension,
-            signature,
-        };
     }
 
     if (extension === "pdf") {
@@ -85,63 +51,39 @@ export function detectFormat(options: { filePath: string; buffer: Buffer }): For
         };
     }
 
-    if (extension && IMAGE_EXTENSIONS.has(extension)) {
-        return isImageSignature(signature)
-            ? { format: "image", extension, signature }
-            : {
+    if (extension !== null && CSV_EXTENSIONS.has(extension)) {
+        if (signature === "binary") {
+            return {
                 format: "unknown",
                 extension,
                 signature,
-                reason: `the file contents do not match the .${extension} extension`,
+                reason: `the .${extension} file looks binary, not delimited text`,
             };
+        }
+        return { format: "csv", extension, signature };
+    }
+
+    if (extension !== null && extension in CONVERSION_HINTS) {
+        return {
+            format: "unknown",
+            extension,
+            signature,
+            reason: `.${extension} is not supported directly`,
+            conversionHint: CONVERSION_HINTS[extension],
+        };
     }
 
     return {
-        format: zipFormat ?? (hwpLike ? "hwp" : "unknown"),
+        format: "unknown",
         extension,
         signature,
-        reason: zipFormat ? undefined : "unsupported format",
+        reason: "unsupported format",
     };
 }
 
 export function detectSignature(buffer: Buffer): FileSignature {
     if (buffer.length >= PDF_MAGIC.length && buffer.subarray(0, PDF_MAGIC.length).equals(PDF_MAGIC)) {
         return "pdf";
-    }
-
-    if (buffer.length >= PNG_MAGIC.length && buffer.subarray(0, PNG_MAGIC.length).equals(PNG_MAGIC)) {
-        return "png";
-    }
-
-    if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
-        return "jpeg";
-    }
-
-    if (buffer.length >= 6) {
-        const ascii = buffer.subarray(0, 6).toString("ascii");
-        if (ascii === "GIF87a" || ascii === "GIF89a") {
-            return "gif";
-        }
-    }
-
-    if (buffer.length >= BMP_MAGIC.length && buffer.subarray(0, BMP_MAGIC.length).equals(BMP_MAGIC)) {
-        return "bmp";
-    }
-
-    if (
-        buffer.length >= 4
-        && ((buffer[0] === 0x49 && buffer[1] === 0x49 && buffer[2] === 0x2a && buffer[3] === 0x00)
-            || (buffer[0] === 0x4d && buffer[1] === 0x4d && buffer[2] === 0x00 && buffer[3] === 0x2a))
-    ) {
-        return "tiff";
-    }
-
-    if (
-        buffer.length >= 12
-        && buffer.subarray(0, RIFF_MAGIC.length).equals(RIFF_MAGIC)
-        && buffer.subarray(8, 8 + WEBP_MAGIC.length).equals(WEBP_MAGIC)
-    ) {
-        return "webp";
     }
 
     if (buffer.length >= ZIP_MAGIC.length && buffer.subarray(0, ZIP_MAGIC.length).equals(ZIP_MAGIC)) {
@@ -152,71 +94,52 @@ export function detectSignature(buffer: Buffer): FileSignature {
         return "ole";
     }
 
-    return "unknown";
+    if (buffer.length === 0) {
+        return "unknown";
+    }
+
+    return looksLikeText(buffer) ? "text" : "binary";
 }
 
 export function buildUnsupportedFormatMessage(result: FormatDetectionResult): string {
+    if (result.conversionHint) {
+        return `transcribe-cli: unsupported format - ${result.conversionHint}.`;
+    }
+
     if (result.reason && result.reason !== "unsupported format") {
         return `transcribe-cli: unsupported format - ${result.reason}.`;
     }
 
     if (result.extension) {
-        return `transcribe-cli: unsupported format '.${result.extension}'. Supported formats are PDF, DOCX, XLSX, HWP, HWPX, and document images.`;
+        return `transcribe-cli: unsupported format '.${result.extension}'. Supported inputs are PDF and CSV.`;
     }
 
-    return "transcribe-cli: unsupported format. Supported formats are PDF, DOCX, XLSX, HWP, HWPX, and document images.";
+    return "transcribe-cli: unsupported format. Supported inputs are PDF and CSV.";
+}
+
+/**
+ * Heuristic text test over the leading bytes: no NUL bytes and a low share of
+ * non-printable control characters. UTF-8 multibyte sequences (CJK, etc.) are
+ * high-bit and counted as printable, so this does not reject non-Latin CSVs.
+ */
+function looksLikeText(buffer: Buffer): boolean {
+    const sample = buffer.subarray(0, Math.min(buffer.length, 4096));
+    let suspicious = 0;
+    for (const byte of sample) {
+        if (byte === 0) {
+            return false;
+        }
+        const isPrintable = byte >= 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
+        if (!isPrintable && byte < 0x80) {
+            suspicious += 1;
+        }
+    }
+    return suspicious / sample.length < 0.1;
 }
 
 function normalizeExtension(filePath: string): string | null {
     const rawExtension = extname(filePath).toLowerCase();
     return rawExtension.startsWith(".") && rawExtension.length > 1 ? rawExtension.slice(1) : null;
-}
-
-function mapZipExtension(extension: string | null): SupportedFormat | null {
-    if (extension === "docx" || extension === "xlsx" || extension === "hwpx") {
-        return extension;
-    }
-
-    return null;
-}
-
-function detectZipContainer(buffer: Buffer): SupportedFormat | null {
-    const content = buffer.toString("latin1");
-
-    if (
-        content.includes("word/document.xml")
-        || content.includes("word/")
-        || content.includes("wordprocessingml.document.main+xml")
-    ) {
-        return "docx";
-    }
-
-    if (
-        content.includes("xl/workbook.xml")
-        || content.includes("xl/")
-        || content.includes("spreadsheetml.sheet.main+xml")
-    ) {
-        return "xlsx";
-    }
-
-    if (
-        content.includes("Contents/content.hpf")
-        || content.includes("Contents/header.xml")
-        || (content.includes("Contents/") && content.includes("version.xml"))
-    ) {
-        return "hwpx";
-    }
-
-    return null;
-}
-
-function looksLikeHwpOle(buffer: Buffer): boolean {
-    const content = buffer.toString("latin1");
-    return content.includes("HwpSummaryInformation") || content.includes("BodyText") || content.includes("FileHeader");
-}
-
-function isImageSignature(signature: FileSignature): boolean {
-    return signature === "png" || signature === "jpeg" || signature === "tiff" || signature === "bmp" || signature === "webp";
 }
 
 function isUrlInput(value: string): boolean {

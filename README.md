@@ -1,12 +1,14 @@
 # transcribe-cli
 
-Local document-to-markdown CLI for papers, theses, lecture notes, spreadsheets, and scanned document images.
+Local **PDF-to-markdown** CLI built on [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf),
+with deterministic **CSV/TSV** table conversion.
 
-- Deterministic formats stay deterministic.
-- PDFs are now classified up front and routed per page: clean text pages use `@firecrawl/pdf-inspector`, while scanned pages and math-dense text pages still use local GLM-OCR on oMLX.
-- Suspicious OCR output is marked instead of silently trusted.
+- PDFs run through opendataloader-pdf, fully local, no data leaves your machine.
+- Hybrid mode (scanned-page OCR, complex tables, LaTeX formulas, figure descriptions) is **on by default**.
+- The hybrid backend is auto-started and kept warm — no second terminal to manage.
+- CSV/TSV converts deterministically to a markdown table.
 
-Local files only. This tool does not fetch URLs or scrape webpages.
+Local files only. This tool does not fetch URLs.
 
 ## Install
 
@@ -14,55 +16,48 @@ From the `transcribe-cli` repo root:
 
 ```bash
 npm install
-scripts/install.sh
+scripts/install.sh                 # build + link the CLI and skill (native mode ready)
+scripts/install.sh --with-hybrid   # also provision the Python hybrid backend (heavy)
 ```
 
-That script builds the CLI when needed, then creates:
+`scripts/install.sh` creates:
 
 - `~/.local/bin/transcribe-cli`
-- `~/.config/oco/skills/transcribe-cli/SKILL.md`
+- a `transcribe-cli` skill link in every detected harness (OpenCode, Codex, Cursor), all pointing
+  at the single source of truth `skill/SKILL.md`.
 
-Setup details for `pandoc`, the package-local Python bridge, oMLX, and PDF routing live in `AGENTS.md`.
+Requirements: Node 20.19+, Java 11+ (bundled engine is a JAR). Hybrid mode adds Python 3.12 + `uv`.
 
 ## Usage
 
 ```bash
-transcribe-cli /path/to/paper.pdf
-transcribe-cli /path/to/paper.pdf --verify
-transcribe-cli '{"input":"/path/to/report.docx"}'
-printf '%s' '{"input":"/path/to/table.xlsx"}' | transcribe-cli
+transcribe-cli /path/to/paper.pdf                 # markdown on stdout (hybrid by default)
+transcribe-cli /path/to/paper.pdf --no-hybrid     # native engine only (fast, digital-text PDFs)
+transcribe-cli /path/to/paper.pdf --json          # structured JSON: page numbers + bounding boxes
+transcribe-cli /path/to/table.csv                 # markdown table
+transcribe-cli '{"input":"/path/to/report.pdf"}'  # JSON request on argv
+printf '%s' '{"input":"/path/to/paper.pdf"}' | transcribe-cli
 ```
 
 What comes back:
 
-- Markdown on stdout
-- A final meter line on stderr
-- `imgs/` figure paths in the markdown when OCR handled those regions
+- Markdown (or JSON with `--json`) on stdout
+- A meter line on stderr: `format`, `mode`, `backend`, `figures`, `elapsed` (piped runs get only this line; an interactive first run may also show a one-time "starting backend" notice)
+- Extracted figures in a `<name>.imgs/` folder next to the input, referenced from the markdown
 
-For PDF runs the stderr meter also reports the routing choice with `pdf-type`, `classify-time`, `native-pages`, `ocr-pages`, and `math-escalated-pages`.
+## Supported formats
 
-`--verify` only kicks in for flagged OCR-backed regions and requires `OPENROUTER_API_KEY`.
+| Input | Path | Notes |
+| --- | --- | --- |
+| PDF | opendataloader-pdf | Text, tables, headings, reading order; + OCR / LaTeX formulas / figure descriptions in hybrid mode |
+| CSV / TSV | built-in parser | One markdown table per file; RFC 4180 quoting; ragged rows padded |
 
-## Supported Formats
+For Word or HWP, export to PDF first. For Excel, save as CSV first.
 
-| Input | Path | Model used | Notes |
-| --- | --- | --- | --- |
-| PDF | `pdf-inspector` for native pages, GLM-OCR bridge for OCR pages | Only on OCR pages | Per-page routing, cross-page assembly, verification markers, optional `--verify` retry on OCR-backed regions |
-| DOCX | `pandoc` | No | Local deterministic conversion |
-| XLSX | SheetJS | No | One markdown table block per sheet |
-| HWP | `kordoc` | No | Local deterministic conversion |
-| HWPX | `kordoc` | No | Local deterministic conversion |
-| PNG | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for document images |
-| JPG / JPEG | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for document images |
-| BMP | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for document images |
-| WebP | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for document images |
-| TIFF / TIF | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for document images |
-| GIF | Rejected | No | Animated formats are not document inputs |
+## More detail
 
-## More Detail
-
-- Setup, architecture, troubleshooting, and maintenance risks: `AGENTS.md`
+- Setup, architecture, troubleshooting, and maintenance notes: `AGENTS.md`
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See `LICENSE`. The bundled engine, opendataloader-pdf, is Apache-2.0.

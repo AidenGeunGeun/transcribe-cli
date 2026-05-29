@@ -1,101 +1,97 @@
 ---
 name: transcribe-cli
-description: Local document-to-markdown OCR/transcription CLI for PDFs, DOCX, XLSX, HWP, HWPX, and document images (PNG, JPEG/JPG, BMP, WebP, TIFF/TIF). Use when a user says "transcribe this paper", "convert this PDF to markdown", "turn PDF into markdown", "OCR this document", "extract text from image", or "read this thesis" and the input is a local file rather than a URL. Good for research papers, theses, lecture notes, LaTeX-heavy PDFs, and figure extraction.
+description: Local PDF-to-markdown CLI built on opendataloader-pdf. Use when a user says "transcribe this paper", "convert this PDF to markdown", "turn PDF into markdown", "extract text/tables/equations from a PDF", "OCR this scanned PDF", or "read this thesis" and the input is a local file. Also converts CSV/TSV into markdown tables. Best for research papers, theses, lecture notes, LaTeX-heavy and scanned PDFs, and figure/table extraction. Local files only — not URLs.
 ---
 
 # transcribe-cli
 
-`transcribe-cli` turns local documents into markdown. It keeps deterministic formats on deterministic paths, routes PDF pages between `pdf-inspector` and local GLM-OCR as needed, and leaves visible verification markers when OCR output looks suspicious.
+`transcribe-cli` turns a local **PDF** (or **CSV/TSV**) into markdown on stdout. PDFs run through
+[opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf) (Apache-2.0,
+fully local). Hybrid mode — scanned-page OCR, complex tables, and LaTeX formulas — is **on by default**.
 
-## When to Use This vs Other Tools
+## When to use this vs other tools
 
-- **Need a local file turned into markdown:** `transcribe-cli`
-- **Need OCR on a local paper, thesis, scan, or screenshot:** `transcribe-cli`
-- **Need LaTeX formulas, tables, and figure extraction from a local PDF:** `transcribe-cli`
-- **Need to search the web or read a URL:** `exa-cli` or `webfetch` (NOT `transcribe-cli`)
-- **Need to inspect files already inside the repo:** `read`, `grep`, or `code-intel` (NOT `transcribe-cli`)
+- **Local PDF → markdown (papers, theses, reports, slides exported to PDF):** `transcribe-cli`
+- **Scanned/image-only PDF, complex tables, or LaTeX equations:** `transcribe-cli` (hybrid mode, the default)
+- **Structured extraction with page numbers + bounding boxes (for citations/RAG):** `transcribe-cli --json`
+- **A spreadsheet:** save it as CSV, then `transcribe-cli table.csv`
+- **A Word or HWP document:** export it to PDF, then run that PDF
+- **Search the web or read a URL:** `exa-cli` or `webfetch` (NOT `transcribe-cli`)
+- **Inspect files already in the repo:** `read` / `grep` (NOT `transcribe-cli`)
 
-This tool is for LOCAL files only. If the input is a URL, use a web tool first or download the file and then run `transcribe-cli` on the saved path.
+This tool is for LOCAL files only. For a URL, download the file first, then run the saved path.
 
 ## Usage
 
-Pass a bare path, a JSON object on argv, or JSON via stdin:
-
 ```bash
-transcribe-cli /path/to/paper.pdf
-transcribe-cli /path/to/paper.pdf --verify
-transcribe-cli '{"input":"/path/to/report.docx"}'
-printf '%s' '{"input":"/path/to/scan.png"}' | transcribe-cli
+transcribe-cli /path/to/paper.pdf                 # markdown on stdout (hybrid mode, default)
+transcribe-cli /path/to/paper.pdf --no-hybrid     # native engine only, no backend (digital-text PDFs)
+transcribe-cli /path/to/paper.pdf --json          # structured JSON (page numbers + bounding boxes)
+transcribe-cli /path/to/table.csv                 # markdown table (deterministic)
+transcribe-cli '{"input":"/path/to/paper.pdf"}'   # JSON request on argv
+printf '%s' '{"input":"/path/to/paper.pdf","hybrid":false}' | transcribe-cli   # JSON on stdin
 ```
 
-## Input Patterns
+## Input patterns
 
 | Pattern | Example | Best for |
 | --- | --- | --- |
 | Bare path | `transcribe-cli /tmp/paper.pdf` | Quick one-off use |
-| JSON on argv | `transcribe-cli '{"input":"/tmp/notes.hwpx"}'` | Agent workflows that already build JSON |
-| JSON on stdin | `printf '%s' '{"input":"/tmp/table.xlsx"}' | transcribe-cli` | Piped agent workflows |
-| Remote retry | `transcribe-cli /tmp/paper.pdf --verify` | Only when flagged OCR regions need a second opinion |
+| JSON on argv | `transcribe-cli '{"input":"/tmp/p.pdf","json":true}'` | Agent workflows building requests |
+| JSON on stdin | `printf '%s' '{"input":"/tmp/p.pdf"}' \| transcribe-cli` | Piped agent workflows |
 
-## Output Contract
+JSON request fields: `input` (required string), `hybrid` (optional boolean, override the default),
+`json` (optional boolean, structured output).
+
+## Modes
+
+| Mode | When | Needs | Notes |
+| --- | --- | --- | --- |
+| Hybrid (default) | Scanned pages, complex/borderless tables, LaTeX formulas, figure descriptions | Java + the Python backend installed | The CLI auto-starts the backend and keeps it warm across runs |
+| Native (`--no-hybrid`) | Clean digital-text PDFs, fastest path | Java only | No backend, no model load; equations are not extracted as LaTeX |
+
+The hybrid backend is a local process the CLI manages for you — there is no second terminal to babysit.
+The first hybrid run downloads/loads models (can take a minute); later runs reuse the warm backend.
+
+## Output contract
 
 | Stream / artifact | What you get |
 | --- | --- |
-| stdout | Final markdown |
-| stderr | Final meter line with format, flags, merge counts, elapsed time, PDF routing fields, and optional remote-verify totals |
-| `imgs/` sidecar references | Figure/image links inside the markdown when GLM-OCR extracts images |
+| stdout | Markdown (default) or JSON (`--json`) |
+| stderr | A meter line: `format`, `mode`, `backend` (started/reused), `figures`, `elapsed`. On the first interactive run a one-time "starting backend" notice may precede it; piped runs get only the meter line. |
+| `<name>.imgs/` | Extracted figures saved next to the input and referenced from the markdown |
 
-Verification markers stay in-band as HTML comments, for example:
+## Supported formats
 
-- `<!-- transcribe-cli: formula did not compile: ... -->`
-- `<!-- transcribe-cli: table failed structure check: ... -->`
-- `<!-- transcribe-cli: suspicious text region: ... -->`
-
-## Supported Formats
-
-| Format | Handled by | Model used | Notes |
-| --- | --- | --- | --- |
-| PDF | `pdf-inspector` for native pages, Python bridge -> glmocr SDK -> oMLX for OCR pages | Only on OCR pages | Best fit for papers, theses, lecture notes, formulas, and figures |
-| DOCX | `pandoc` | No | Deterministic conversion |
-| XLSX | SheetJS | No | Markdown table output by sheet |
-| HWP | `kordoc` | No | Deterministic conversion |
-| HWPX | `kordoc` | No | Deterministic conversion |
-| PNG | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for local document images |
-| JPG / JPEG | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for local document images |
-| BMP | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for local document images |
-| WebP | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for local document images |
-| TIFF / TIF | Python bridge -> glmocr SDK -> oMLX | Yes | OCR for local document images |
-| GIF | Rejected | No | Animated formats are not document inputs |
-
-## `--verify`
-
-Use `--verify` when the local OCR pass leaves visible verification markers and the user wants a remote second opinion for only those flagged regions.
-
-| Detail | Value |
-| --- | --- |
-| Remote provider | OpenRouter |
-| Default model | `google/gemini-3.1-flash-lite-preview` |
-| Key required | `OPENROUTER_API_KEY` |
-| Cost caveat | Adds network latency and paid remote calls |
-
-Do NOT use `--verify` by default. It is a targeted cleanup path, not the main transcription path.
-
-## Failure Modes To Recognize
-
-| Failure | What it means | What to tell the user |
+| Input | Handled by | Notes |
 | --- | --- | --- |
-| `oMLX is unreachable` | The local OCR server is down or not reachable | Start or restart oMLX, then retry |
-| `model ... is not available on oMLX` | The GLM-OCR model is not loaded | Download/load `GLM-OCR-bf16` in oMLX, then retry |
-| `Python bridge is not set up` | The package-local `.venv` or bridge deps are missing | Run the venv setup from `AGENTS.md` |
-| `the PDF is encrypted` | The PDF needs a password or decryption first | Decrypt with `qpdf --decrypt input.pdf output.pdf`, then retry |
-| `the PDF has zero pages` | The PDF is empty or corrupt | Check the source file and export a valid PDF |
-| `unsupported format` | The file type is outside the supported surface | Convert/save to a supported format first |
-| `gif is not supported` | GIFs are intentionally rejected | Ask for a still image or document format instead |
-| `OPENROUTER_API_KEY is missing` | `--verify` needed a remote retry but no key was set | Export the key or rerun without `--verify` |
+| PDF | opendataloader-pdf | Text, tables, headings, reading order; + OCR/formulas/figure descriptions in hybrid mode |
+| CSV / TSV | built-in deterministic parser | One markdown table; RFC 4180 quoting; ragged rows padded |
 
-## Best Practices
+Anything else is rejected with a one-line hint (export Word/HWP to PDF; save spreadsheets as CSV).
 
-- Prefer bare path mode for simple local runs.
-- Prefer JSON mode when another tool or agent is constructing the request.
-- Use `--verify` only after checking whether the local output actually has markers worth fixing.
-- For setup, troubleshooting, architecture, and maintenance caveats, see `AGENTS.md` in this repo.
+## Flags
+
+| Flag | Effect |
+| --- | --- |
+| `--no-hybrid` | Skip the AI backend; native Java engine only |
+| `--json` | Emit structured JSON (page numbers + bounding boxes) instead of markdown |
+| `--help`, `-h` | Show help |
+| `--version`, `-v` | Show version |
+
+## Failure modes to recognize
+
+| Message | Meaning | What to tell the user |
+| --- | --- | --- |
+| `hybrid mode needs the backend installed` | The Python backend is not set up | Run `scripts/install.sh --with-hybrid`, or rerun with `--no-hybrid` |
+| `the hybrid backend did not become ready` | Backend start timed out | Check the log path in the message, or use `--no-hybrid` |
+| `Java is required but was not found` | No JDK on PATH | Install JDK 11+ (e.g. from Adoptium) |
+| `the PDF appears to be encrypted` | Password-protected PDF | Decrypt first: `qpdf --decrypt in.pdf out.pdf` |
+| `unsupported format - ...` | Input is not PDF/CSV | Follow the conversion hint in the message |
+
+## Best practices
+
+- Prefer bare-path mode for simple runs; JSON mode when another agent builds the request.
+- Use `--no-hybrid` when you know the PDF is clean digital text and want speed.
+- Use `--json` when you need element coordinates (e.g. citing the exact page/box a chunk came from).
+- For setup, architecture, and troubleshooting, see `AGENTS.md` in this repo.

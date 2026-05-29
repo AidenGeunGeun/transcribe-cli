@@ -1,101 +1,82 @@
 import { describe, expect, it } from "vitest";
 import { buildUnsupportedFormatMessage, detectFormat, detectSignature } from "../lib/format-detect.js";
-import { buildFakeHwpBuffer, buildFakeZipBuffer } from "./helpers.js";
 
-describe("format detection", () => {
-    it("detects DOCX from a zip signature and Word markers", () => {
-        const result = detectFormat({
-            filePath: "report.docx",
-            buffer: buildFakeZipBuffer(["[Content_Types].xml", "word/document.xml"]),
-        });
+function pdf(): Buffer {
+    return Buffer.from("%PDF-1.7\nstuff", "utf-8");
+}
 
-        expect(result.format).toBe("docx");
-        expect(result.signature).toBe("zip");
+describe("detectSignature", () => {
+    it("recognizes a PDF header", () => {
+        expect(detectSignature(pdf())).toBe("pdf");
     });
 
-    it("detects XLSX from zip contents even without an extension", () => {
-        const result = detectFormat({
-            filePath: "spreadsheet",
-            buffer: buildFakeZipBuffer(["[Content_Types].xml", "xl/workbook.xml"]),
-        });
-
-        expect(result.format).toBe("xlsx");
-        expect(result.signature).toBe("zip");
+    it("recognizes zip and ole containers", () => {
+        expect(detectSignature(Buffer.from([0x50, 0x4b, 0x03, 0x04]))).toBe("zip");
+        expect(detectSignature(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))).toBe("ole");
     });
 
-    it("detects HWP from OLE magic bytes", () => {
-        const result = detectFormat({
-            filePath: "legacy.hwp",
-            buffer: buildFakeHwpBuffer(),
-        });
-
-        expect(result.format).toBe("hwp");
-        expect(detectSignature(buildFakeHwpBuffer())).toBe("ole");
+    it("classifies delimited text as text and NUL-laden bytes as binary", () => {
+        expect(detectSignature(Buffer.from("a,b,c\n1,2,3\n", "utf-8"))).toBe("text");
+        expect(detectSignature(Buffer.from([0x61, 0x00, 0x62, 0x00]))).toBe("binary");
     });
 
-    it("detects PDF from magic bytes even when the extension is misleading", () => {
-        const result = detectFormat({
-            filePath: "notes.docx",
-            buffer: Buffer.from("%PDF-1.7\n", "utf-8"),
-        });
+    it("treats UTF-8 multibyte content as text", () => {
+        expect(detectSignature(Buffer.from("이름,점수\n가,10\n", "utf-8"))).toBe("text");
+    });
+});
 
-        expect(result.format).toBe("pdf");
-        expect(result.signature).toBe("pdf");
+describe("detectFormat", () => {
+    it("detects PDF by magic regardless of extension", () => {
+        expect(detectFormat({ filePath: "/tmp/x.bin", buffer: pdf() }).format).toBe("pdf");
     });
 
-    it("detects raw images from magic bytes", () => {
-        const result = detectFormat({
-            filePath: "photo.bin",
-            buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-        });
-
-        expect(result.format).toBe("image");
-        expect(result.signature).toBe("png");
-    });
-
-    it("detects BMP from real magic bytes", () => {
-        const result = detectFormat({
-            filePath: "scan.bmp",
-            buffer: Buffer.from([0x42, 0x4d, 0x10, 0x00, 0x00, 0x00]),
-        });
-
-        expect(result.format).toBe("image");
-        expect(result.signature).toBe("bmp");
-    });
-
-    it("detects WebP from RIFF/WEBP magic bytes", () => {
-        const result = detectFormat({
-            filePath: "scan.webp",
-            buffer: Buffer.from([
-                0x52, 0x49, 0x46, 0x46,
-                0x24, 0x00, 0x00, 0x00,
-                0x57, 0x45, 0x42, 0x50,
-                0x56, 0x50, 0x38, 0x20,
-            ]),
-        });
-
-        expect(result.format).toBe("image");
-        expect(result.signature).toBe("webp");
-    });
-
-    it("rejects GIF with a clear animated-format message", () => {
-        const result = detectFormat({
-            filePath: "animation.gif",
-            buffer: Buffer.from("GIF89a", "ascii"),
-        });
-
+    it("flags a .pdf extension whose bytes are not a PDF", () => {
+        const result = detectFormat({ filePath: "/tmp/x.pdf", buffer: Buffer.from("not a pdf", "utf-8") });
         expect(result.format).toBe("unknown");
-        expect(result.signature).toBe("gif");
-        expect(buildUnsupportedFormatMessage(result)).toContain("animated formats are not document inputs");
+        expect(result.reason).toMatch(/do not match the .pdf extension/);
     });
 
-    it("reports extension/signature mismatches clearly", () => {
-        const result = detectFormat({
-            filePath: "report.docx",
-            buffer: Buffer.from("plain text", "utf-8"),
-        });
+    it("detects CSV and TSV by extension", () => {
+        expect(detectFormat({ filePath: "/tmp/x.csv", buffer: Buffer.from("a,b\n1,2\n") }).format).toBe("csv");
+        expect(detectFormat({ filePath: "/tmp/x.tsv", buffer: Buffer.from("a\tb\n1\t2\n") }).format).toBe("csv");
+    });
 
+    it("rejects a .csv whose contents look binary", () => {
+        const result = detectFormat({ filePath: "/tmp/x.csv", buffer: Buffer.from([0x00, 0x01, 0x02, 0x00]) });
         expect(result.format).toBe("unknown");
-        expect(buildUnsupportedFormatMessage(result)).toContain("do not match the .docx extension");
+    });
+
+    it("returns a conversion hint for Word, HWP, and spreadsheets", () => {
+        const docx = detectFormat({ filePath: "/tmp/x.docx", buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]) });
+        expect(docx.format).toBe("unknown");
+        expect(docx.conversionHint).toMatch(/export it to PDF/);
+
+        const xlsx = detectFormat({ filePath: "/tmp/x.xlsx", buffer: Buffer.from([0x50, 0x4b, 0x03, 0x04]) });
+        expect(xlsx.conversionHint).toMatch(/save it as CSV/);
+
+        const hwp = detectFormat({ filePath: "/tmp/x.hwp", buffer: Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]) });
+        expect(hwp.conversionHint).toMatch(/export it to PDF/);
+    });
+
+    it("recognizes URLs as phase-gated", () => {
+        expect(detectFormat({ filePath: "https://example.com/a.pdf", buffer: Buffer.alloc(0) }).format).toBe("url");
+    });
+});
+
+describe("buildUnsupportedFormatMessage", () => {
+    it("prefers the conversion hint when present", () => {
+        const message = buildUnsupportedFormatMessage({
+            format: "unknown",
+            extension: "docx",
+            signature: "zip",
+            reason: ".docx is not supported directly",
+            conversionHint: "export it to PDF from Word, then run that PDF",
+        });
+        expect(message).toMatch(/export it to PDF from Word/);
+    });
+
+    it("names supported inputs when there is no hint", () => {
+        const message = buildUnsupportedFormatMessage({ format: "unknown", extension: "rtf", signature: "text" });
+        expect(message).toMatch(/Supported inputs are PDF and CSV/);
     });
 });
