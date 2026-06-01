@@ -16,10 +16,14 @@ fully local). Hybrid mode — scanned-page OCR, complex tables, and LaTeX formul
 - **Structured extraction with page numbers + bounding boxes (for citations/RAG):** `transcribe-cli --json`
 - **A spreadsheet:** save it as CSV, then `transcribe-cli table.csv`
 - **A Word or HWP document:** export it to PDF, then run that PDF
-- **Search the web or read a URL:** `exa-cli` or `webfetch` (NOT `transcribe-cli`)
+- **A downloadable remote PDF (e.g. `https://arxiv.org/pdf/...`), especially multi-page:** download it first (`curl -O <url>`), then run `transcribe-cli` on the saved file — this is **free and local**, whereas `firecrawl-cli` bills 1 credit per PDF page
+- **Read a web page, or a remote PDF you can't download (gated):** `firecrawl-cli` — NOT `transcribe-cli`
+- **Multi-result web search / research:** `exa-cli`
 - **Inspect files already in the repo:** `read` / `grep` (NOT `transcribe-cli`)
 
-This tool is for LOCAL files only. For a URL, download the file first, then run the saved path.
+This tool is for LOCAL files only. For a **downloadable** remote PDF, download it first and run it here
+(free); reach for `firecrawl-cli` only for web pages or PDFs that can't be downloaded. For a quick read
+of a small remote PDF, `firecrawl-cli` in one call is fine.
 
 ## Usage
 
