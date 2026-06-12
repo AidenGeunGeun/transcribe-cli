@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+const OLE_MAGIC = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 
 export function createTempDir(): string {
     return mkdtempSync(join(tmpdir(), "transcribe-cli-"));
@@ -27,9 +28,21 @@ export function writeCsvFixture(directory: string, content: string, fileName = "
     return writeFixture(directory, fileName, content);
 }
 
-/** A zip-backed .docx-looking file: format detection must still reject it by extension. */
-export function writeDocxFixture(directory: string, fileName = "sample.docx"): string {
+/**
+ * A zip-magic file with an office-format extension. The zip structure is not real, so
+ * container sniffing falls back to the extension — which is the routing under test.
+ */
+export function writeZipDocumentFixture(directory: string, fileName: string): string {
     return writeFixture(directory, fileName, Buffer.concat([ZIP_MAGIC, Buffer.from("word/document.xml", "utf-8")]));
+}
+
+export function writeDocxFixture(directory: string, fileName = "sample.docx"): string {
+    return writeZipDocumentFixture(directory, fileName);
+}
+
+/** An OLE2-magic file with an office-format extension (HWP 5.x / XLS look-alike). */
+export function writeOleDocumentFixture(directory: string, fileName: string): string {
+    return writeFixture(directory, fileName, Buffer.concat([OLE_MAGIC, Buffer.from("FileHeader", "utf-8")]));
 }
 
 export function createStdin(text: string, isTTY = false): NodeJS.ReadableStream {

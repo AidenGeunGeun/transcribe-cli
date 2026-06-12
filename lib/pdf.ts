@@ -1,36 +1,26 @@
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readdirSync, readFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { convert, type ConvertOptions } from "@opendataloader/pdf";
 import { TranscribeError } from "./errors.js";
-import type { ConvertOutcome, PdfConvertOptions } from "./types.js";
+import type { PdfConvertOptions, PdfConvertOutcome } from "./types.js";
 
 const IMAGE_FILE_PATTERN = /\.(png|jpe?g)$/i;
 
 /**
- * Build the opendataloader-pdf option set for a single conversion.
- *
- * Markdown is streamed back via --to-stdout. JSON does NOT support --to-stdout
- * (the engine returns an empty string), so JSON conversions write to a directory
- * and the file is read back; pass jsonOutputDir in that case.
+ * Build the opendataloader-pdf option set for a single conversion. One engine run
+ * produces both renderings (markdown + structured JSON) into the per-run output
+ * directory; nothing is streamed to stdout.
  *
  * Pure and exported so the argument mapping can be unit-tested without the engine.
  */
-export function buildConvertOptions(options: PdfConvertOptions, jsonOutputDir?: string): ConvertOptions {
+export function buildConvertOptions(options: PdfConvertOptions): ConvertOptions {
     const convertOptions: ConvertOptions = {
-        format: options.asJson ? "json" : "markdown",
+        format: ["markdown", "json"],
+        outputDir: options.outputDir,
         quiet: true,
         imageOutput: options.images.output,
         imageFormat: options.images.format,
     };
-
-    if (options.asJson) {
-        if (jsonOutputDir) {
-            convertOptions.outputDir = jsonOutputDir;
-        }
-    } else {
-        convertOptions.toStdout = true;
-    }
 
     if (options.images.output === "external") {
         convertOptions.imageDir = options.sidecarDir;
@@ -53,43 +43,97 @@ export function buildConvertOptions(options: PdfConvertOptions, jsonOutputDir?: 
     return convertOptions;
 }
 
-export async function convertPdf(options: PdfConvertOptions): Promise<ConvertOutcome> {
+export async function convertPdf(options: PdfConvertOptions): Promise<PdfConvertOutcome> {
     if (options.images.output === "external") {
         mkdirSync(options.sidecarDir, { recursive: true });
     }
 
-    const output = options.asJson ? await convertToJson(options) : await convertToMarkdown(options);
+    try {
+        await convert(options.inputPath, buildConvertOptions(options));
+    } catch (error) {
+        throw translateConvertError(error);
+    }
+
+    const markdownPath = claimArtifact(options.outputDir, options.stem, "md");
+    const jsonPath = claimArtifact(options.outputDir, options.stem, "json");
     const figureCount = options.images.output === "external" ? countFigures(options.sidecarDir) : 0;
-    return { output, figureCount };
+    return { markdownPath, jsonPath, figureCount, metadata: extractPdfMetadata(jsonPath) };
 }
 
-async function convertToMarkdown(options: PdfConvertOptions): Promise<string> {
+/**
+ * Find the engine-written artifact with the given extension in the output dir and
+ * normalize its name to <stem>.<ext>. Fails clearly if the engine wrote nothing.
+ */
+function claimArtifact(outputDir: string, stem: string, extension: "md" | "json"): string {
+    const wanted = `${stem}.${extension}`;
+    const wantedPath = join(outputDir, wanted);
+
+    const candidates = readdirSync(outputDir).filter((name) => name.toLowerCase().endsWith(`.${extension}`));
+    if (candidates.includes(wanted)) {
+        return wantedPath;
+    }
+    if (candidates.length === 0) {
+        throw new TranscribeError("PARSE_FAILED", `transcribe-cli: the engine did not produce ${extension === "md" ? "markdown" : "JSON"} output.`);
+    }
+    renameSync(join(outputDir, candidates[0] as string), wantedPath);
+    return wantedPath;
+}
+
+/**
+ * Best-effort document metadata from the engine's JSON output: page count (max page
+ * number seen in the tree) plus any obvious top-level document fields. Never throws.
+ */
+function extractPdfMetadata(jsonPath: string): Record<string, unknown> {
     try {
-        const result = await convert(options.inputPath, buildConvertOptions(options));
-        return result ?? "";
-    } catch (error) {
-        throw translateConvertError(error);
+        const parsed: unknown = JSON.parse(readFileSync(jsonPath, "utf-8"));
+        const metadata: Record<string, unknown> = {};
+
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            const record = parsed as Record<string, unknown>;
+            for (const key of ["title", "author", "creator", "file name", "filename"]) {
+                const value = record[key];
+                if (typeof value === "string" && value.length > 0) {
+                    metadata[key === "file name" ? "filename" : key] = value;
+                }
+            }
+        }
+
+        const pageCount = maxPageNumber(parsed, 0, { nodes: 0 });
+        if (pageCount > 0) {
+            metadata.pageCount = pageCount;
+        }
+        return metadata;
+    } catch {
+        return {};
     }
 }
 
-async function convertToJson(options: PdfConvertOptions): Promise<string> {
-    const jsonDir = mkdtempSync(join(tmpdir(), "transcribe-cli-json-"));
-    try {
-        await convert(options.inputPath, buildConvertOptions(options, jsonDir));
-        return readJsonOutput(jsonDir);
-    } catch (error) {
-        throw translateConvertError(error);
-    } finally {
-        rmSync(jsonDir, { recursive: true, force: true });
-    }
-}
+const MAX_METADATA_SCAN_NODES = 200_000;
 
-function readJsonOutput(directory: string): string {
-    const jsonFile = readdirSync(directory).find((name) => name.toLowerCase().endsWith(".json"));
-    if (!jsonFile) {
-        throw new TranscribeError("CONVERT_FAILED", "transcribe-cli: the engine did not produce JSON output.");
+function maxPageNumber(node: unknown, best: number, budget: { nodes: number }): number {
+    if (budget.nodes >= MAX_METADATA_SCAN_NODES || node === null || typeof node !== "object") {
+        return best;
     }
-    return readFileSync(join(directory, jsonFile), "utf-8");
+    budget.nodes += 1;
+
+    if (Array.isArray(node)) {
+        for (const child of node) {
+            best = maxPageNumber(child, best, budget);
+        }
+        return best;
+    }
+
+    const record = node as Record<string, unknown>;
+    const page = record["page number"] ?? record.page;
+    if (typeof page === "number" && Number.isFinite(page) && page > best) {
+        best = page;
+    }
+    for (const value of Object.values(record)) {
+        if (value !== null && typeof value === "object") {
+            best = maxPageNumber(value, best, budget);
+        }
+    }
+    return best;
 }
 
 function countFigures(directory: string): number {
@@ -117,7 +161,7 @@ function translateConvertError(error: unknown): TranscribeError {
 
     if (/encrypted|password/i.test(message)) {
         return new TranscribeError(
-            "ENCRYPTED_PDF",
+            "ENCRYPTED_DOCUMENT",
             "transcribe-cli: the PDF appears to be encrypted. Decrypt it first (e.g. qpdf --decrypt in.pdf out.pdf) and retry.",
         );
     }
@@ -129,5 +173,5 @@ function translateConvertError(error: unknown): TranscribeError {
         );
     }
 
-    return new TranscribeError("CONVERT_FAILED", `transcribe-cli: ${firstLine}`);
+    return new TranscribeError("PARSE_FAILED", `transcribe-cli: ${firstLine}`);
 }

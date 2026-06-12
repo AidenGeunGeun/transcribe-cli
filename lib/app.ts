@@ -1,21 +1,34 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
-import { buildUnsupportedFormatMessage, detectFormat } from "./format-detect.js";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, join, resolve } from "node:path";
+import { buildUnsupportedFormatMessage, detectFormat, SUPPORTED_FORMATS_SENTENCE } from "./format-detect.js";
 import { loadTranscribeConfig } from "./config.js";
 import { formatMeter } from "./meter.js";
 import { convertPdf as realConvertPdf } from "./pdf.js";
+import { convertKordoc as realConvertKordoc } from "./kordoc.js";
 import { ensureHybridServer as realEnsureHybridServer } from "./hybrid-server.js";
 import { convertCsvFileToMarkdown } from "./csv.js";
+import { createOutputDir, renderReceipt, writeArtifact } from "./receipt.js";
 import { TranscribeError, toTranscribeError } from "./errors.js";
 import { getPackageVersion, resolvePackageRoot } from "./runtime.js";
-import type { CliExecutionResult, EngineConfig, MeterStats, RunCliOptions, TranscribeRequest } from "./types.js";
+import { KORDOC_FORMATS } from "./types.js";
+import type {
+    CliExecutionResult,
+    EngineConfig,
+    KordocImage,
+    MeterStats,
+    ReceiptArtifacts,
+    ReceiptWarning,
+    RunCliOptions,
+    SuccessReceipt,
+    SupportedFormat,
+    TranscribeRequest,
+} from "./types.js";
 
 interface ParsedArgv {
     payload?: string;
     help: boolean;
     version: boolean;
     noHybrid: boolean;
-    json: boolean;
 }
 
 const URL_PATTERN = /^https?:\/\//i;
@@ -39,7 +52,7 @@ export async function runCli(options: RunCliOptions): Promise<CliExecutionResult
         const request = await parseRequest({ parsedArgv, stdin: options.stdin });
 
         if (URL_PATTERN.test(request.input)) {
-            throw new TranscribeError("PHASE_GATED", "transcribe-cli: URL input is not supported. Download the file first, then run that local path.");
+            throw new TranscribeError("URL_INPUT", "transcribe-cli: URL input is not supported. Download the file first, then run that local path.");
         }
 
         const start = now();
@@ -47,75 +60,215 @@ export async function runCli(options: RunCliOptions): Promise<CliExecutionResult
         assertInputFile(request.input, inputPath);
 
         const buffer = readFileSync(inputPath);
-        const detected = detectFormat({ filePath: request.input, buffer });
+        const detected = await detectFormat({ filePath: request.input, buffer });
 
         if (detected.format === "url") {
-            throw new TranscribeError("PHASE_GATED", "transcribe-cli: URL input is not supported. Download the file first, then run that local path.");
+            throw new TranscribeError("URL_INPUT", "transcribe-cli: URL input is not supported. Download the file first, then run that local path.");
         }
         if (detected.format === "unknown") {
             throw new TranscribeError("UNSUPPORTED_FORMAT", buildUnsupportedFormatMessage(detected));
         }
 
+        const stem = fileStem(inputPath);
+        const outputDir = createOutputDir(stem);
+
         if (detected.format === "csv") {
-            const conversion = convertCsvFileToMarkdown(inputPath);
-            const stats: MeterStats = { format: "csv", mode: "deterministic", rows: conversion.rows, columns: conversion.columns };
-            return {
-                exitCode: 0,
-                stdout: withTrailingNewline(conversion.markdown),
-                stderr: `${formatMeter(stats, Math.max(0, now() - start))}\n`,
-            };
+            return convertCsv({ inputPath, stem, outputDir, start, now });
         }
 
-        const engine = config.engine;
-        const useHybrid = resolveUseHybrid(request, parsedArgv, engine);
-        const convertPdf = options.convertPdf ?? realConvertPdf;
-        const ensureServer = options.ensureHybridServer ?? realEnsureHybridServer;
-
-        let hybridUrl: string | undefined;
-        let backendState: MeterStats["backend"];
-        if (useHybrid) {
-            const status = await ensureServer({ engine, packageRoot, env, progressWriter: options.progressWriter });
-            hybridUrl = status.url;
-            backendState = status.state;
+        if (KORDOC_FORMATS.has(detected.format)) {
+            return await convertWithKordoc({ options, format: detected.format, inputPath, buffer, stem, outputDir, start, now });
         }
 
-        const sidecarDir = join(dirname(inputPath), `${fileStem(inputPath)}.imgs`);
-        const outcome = await convertPdf({
-            inputPath,
-            asJson: request.json === true,
-            useHybrid,
-            engine,
-            images: config.images,
-            sidecarDir,
-            hybridUrl,
-            progressWriter: options.progressWriter,
-        });
-
-        const stats: MeterStats = {
-            format: "pdf",
-            mode: useHybrid ? "hybrid" : "native",
-            backend: backendState,
-            figureCount: outcome.figureCount,
-        };
-        return {
-            exitCode: 0,
-            stdout: withTrailingNewline(outcome.output),
-            stderr: `${formatMeter(stats, Math.max(0, now() - start))}\n`,
-        };
+        return await convertWithOpendataloader({ options, parsedArgv, config, env, packageRoot, inputPath, stem, outputDir, start, now });
     } catch (error) {
         const transcribeError = toTranscribeError(error);
-        return { exitCode: transcribeError.exitCode, stdout: "", stderr: `${transcribeError.message}\n` };
+        const receipt = renderReceipt({
+            success: false,
+            error: { code: transcribeError.code, message: transcribeError.message },
+        });
+        return { exitCode: transcribeError.exitCode, stdout: receipt, stderr: `${transcribeError.message}\n` };
     }
 }
 
-function resolveUseHybrid(request: TranscribeRequest, parsedArgv: ParsedArgv, engine: EngineConfig): boolean {
+function convertCsv(context: {
+    inputPath: string;
+    stem: string;
+    outputDir: string;
+    start: number;
+    now: () => number;
+}): CliExecutionResult {
+    const conversion = convertCsvFileToMarkdown(context.inputPath);
+    const markdownPath = writeArtifact(context.outputDir, `${context.stem}.md`, conversion.markdown);
+    const jsonPath = writeArtifact(
+        context.outputDir,
+        `${context.stem}.json`,
+        JSON.stringify(
+            { engine: "builtin-csv", format: "csv", rows: conversion.rows, columns: conversion.columns, records: conversion.records },
+            null,
+            2,
+        ),
+    );
+
+    const elapsedMs = Math.max(0, context.now() - context.start);
+    const receipt = buildSuccessReceipt({
+        format: "csv",
+        engine: "builtin-csv",
+        status: "ok",
+        input: context.inputPath,
+        outputDir: context.outputDir,
+        artifacts: { markdown: markdownPath, json: jsonPath },
+        metadata: { rows: conversion.rows, columns: conversion.columns },
+        warnings: [],
+        elapsedMs,
+    });
+
+    const stats: MeterStats = { format: "csv", engine: "builtin-csv", mode: "deterministic", rows: conversion.rows, columns: conversion.columns };
+    return { exitCode: 0, stdout: renderReceipt(receipt), stderr: `${formatMeter(stats, elapsedMs)}\n` };
+}
+
+async function convertWithKordoc(context: {
+    options: RunCliOptions;
+    format: SupportedFormat;
+    inputPath: string;
+    buffer: Buffer;
+    stem: string;
+    outputDir: string;
+    start: number;
+    now: () => number;
+}): Promise<CliExecutionResult> {
+    const convert = context.options.convertKordoc ?? realConvertKordoc;
+    const outcome = await convert({ inputPath: context.inputPath, buffer: context.buffer, format: context.format });
+
+    let markdown = outcome.markdown;
+    let imagesDir: string | undefined;
+    if (outcome.images.length > 0) {
+        imagesDir = join(context.outputDir, `${context.stem}.imgs`);
+        mkdirSync(imagesDir, { recursive: true });
+        for (const image of outcome.images) {
+            writeFileSync(join(imagesDir, basename(image.filename)), image.data);
+        }
+        markdown = rewriteImageLinks(markdown, outcome.images, `${context.stem}.imgs`);
+    }
+
+    const markdownPath = writeArtifact(context.outputDir, `${context.stem}.md`, markdown);
+    const jsonPath = writeArtifact(context.outputDir, `${context.stem}.json`, JSON.stringify(outcome.structured, null, 2));
+
+    const artifacts: ReceiptArtifacts = { markdown: markdownPath, json: jsonPath };
+    if (imagesDir !== undefined) {
+        artifacts.images = imagesDir;
+    }
+
+    const elapsedMs = Math.max(0, context.now() - context.start);
+    const receipt = buildSuccessReceipt({
+        format: context.format,
+        engine: "kordoc",
+        status: outcome.degraded ? "degraded" : "ok",
+        input: context.inputPath,
+        outputDir: context.outputDir,
+        artifacts,
+        metadata: outcome.metadata,
+        warnings: outcome.warnings,
+        elapsedMs,
+    });
+
+    const stats: MeterStats = { format: context.format, engine: "kordoc" };
+    return { exitCode: 0, stdout: renderReceipt(receipt), stderr: `${formatMeter(stats, elapsedMs)}\n` };
+}
+
+async function convertWithOpendataloader(context: {
+    options: RunCliOptions;
+    parsedArgv: ParsedArgv;
+    config: { engine: EngineConfig; images: { output: "external" | "embedded" | "off"; format: "png" | "jpeg" } };
+    env: NodeJS.ProcessEnv;
+    packageRoot: string;
+    inputPath: string;
+    stem: string;
+    outputDir: string;
+    start: number;
+    now: () => number;
+}): Promise<CliExecutionResult> {
+    const engine = context.config.engine;
+    const useHybrid = resolveUseHybrid(context.parsedArgv, engine);
+    const convertPdf = context.options.convertPdf ?? realConvertPdf;
+    const ensureServer = context.options.ensureHybridServer ?? realEnsureHybridServer;
+
+    let hybridUrl: string | undefined;
+    let backendState: MeterStats["backend"];
+    if (useHybrid) {
+        const status = await ensureServer({
+            engine,
+            packageRoot: context.packageRoot,
+            env: context.env,
+            progressWriter: context.options.progressWriter,
+        });
+        hybridUrl = status.url;
+        backendState = status.state;
+    }
+
+    const sidecarDir = join(context.outputDir, `${context.stem}.imgs`);
+    const outcome = await convertPdf({
+        inputPath: context.inputPath,
+        stem: context.stem,
+        outputDir: context.outputDir,
+        useHybrid,
+        engine,
+        images: context.config.images,
+        sidecarDir,
+        hybridUrl,
+        progressWriter: context.options.progressWriter,
+    });
+
+    const artifacts: ReceiptArtifacts = { markdown: outcome.markdownPath, json: outcome.jsonPath };
+    if (outcome.figureCount > 0) {
+        artifacts.images = sidecarDir;
+    }
+
+    const elapsedMs = Math.max(0, context.now() - context.start);
+    const receipt = buildSuccessReceipt({
+        format: "pdf",
+        engine: "opendataloader",
+        status: "ok",
+        input: context.inputPath,
+        outputDir: context.outputDir,
+        artifacts,
+        metadata: outcome.metadata,
+        warnings: [],
+        elapsedMs,
+    });
+
+    const stats: MeterStats = {
+        format: "pdf",
+        engine: "opendataloader",
+        mode: useHybrid ? "hybrid" : "native",
+        backend: backendState,
+        figureCount: outcome.figureCount,
+    };
+    return { exitCode: 0, stdout: renderReceipt(receipt), stderr: `${formatMeter(stats, elapsedMs)}\n` };
+}
+
+function buildSuccessReceipt(receipt: Omit<SuccessReceipt, "success">): SuccessReceipt {
+    return { success: true, ...receipt };
+}
+
+/** Point markdown image references at the sidecar dir the images were written into. */
+function rewriteImageLinks(markdown: string, images: KordocImage[], imagesDirName: string): string {
+    let result = markdown;
+    for (const image of images) {
+        const fileName = basename(image.filename);
+        const targets = new Set([image.filename, fileName]);
+        for (const target of targets) {
+            result = result.split(`](${target})`).join(`](${imagesDirName}/${fileName})`);
+        }
+    }
+    return result;
+}
+
+function resolveUseHybrid(parsedArgv: ParsedArgv, engine: EngineConfig): boolean {
     if (engine.hybrid === "off") {
         return false;
     }
     if (parsedArgv.noHybrid) {
-        return false;
-    }
-    if (request.hybrid === false) {
         return false;
     }
     return true;
@@ -127,16 +280,11 @@ async function parseRequest(options: { parsedArgv: ParsedArgv; stdin?: NodeJS.Re
         throw new TranscribeError("INVALID_INPUT", "transcribe-cli: expected a file path or a JSON object with an input field.");
     }
 
-    const parsed = parsePayload(payload);
-    return {
-        input: parsed.input,
-        json: options.parsedArgv.json || parsed.json === true,
-        hybrid: options.parsedArgv.noHybrid ? false : parsed.hybrid,
-    };
+    return parsePayload(payload);
 }
 
 function parseArgv(argv: string[]): ParsedArgv {
-    const parsed: ParsedArgv = { help: false, version: false, noHybrid: false, json: false };
+    const parsed: ParsedArgv = { help: false, version: false, noHybrid: false };
 
     for (const arg of argv) {
         if (arg === "--help" || arg === "-h") {
@@ -149,10 +297,6 @@ function parseArgv(argv: string[]): ParsedArgv {
         }
         if (arg === "--no-hybrid") {
             parsed.noHybrid = true;
-            continue;
-        }
-        if (arg === "--json") {
-            parsed.json = true;
             continue;
         }
         if (arg.startsWith("-")) {
@@ -191,11 +335,9 @@ function parsePayload(payload: string): TranscribeRequest {
             throw new TranscribeError("INVALID_INPUT", "transcribe-cli: JSON input must include a non-empty string `input` field.");
         }
 
-        return {
-            input: input.trim(),
-            json: record.json === true,
-            hybrid: typeof record.hybrid === "boolean" ? record.hybrid : undefined,
-        };
+        // `input` is the only meaningful processing field; other fields (e.g. the legacy
+        // `hybrid`/`json` toggles) are ignored so old request shapes keep working.
+        return { input: input.trim() };
     }
 
     return { input: trimmed };
@@ -225,34 +367,42 @@ function fileStem(filePath: string): string {
     return ext.length > 0 ? base.slice(0, -ext.length) : base;
 }
 
-function withTrailingNewline(value: string): string {
-    return value.endsWith("\n") ? value : `${value}\n`;
-}
-
 function buildHelpText(): string {
     return [
-        "transcribe-cli",
+        "transcribe-cli — agent-first document parser: one file in, one JSON receipt out.",
         "",
-        "Turn a local PDF (or CSV) into markdown on stdout.",
-        "PDFs run through opendataloader-pdf; hybrid mode (formulas, scanned-page OCR, complex tables) is on by default.",
+        "Give it a file path. The tool detects the format, routes it to the right engine,",
+        "writes a markdown rendering and a structured JSON rendering to a per-run output",
+        "directory, and prints a small JSON receipt on stdout pointing at those artifacts.",
+        "Document content is never printed to stdout — read the artifact files instead.",
         "",
         "Usage:",
-        "  transcribe-cli /path/to/paper.pdf",
-        "  transcribe-cli /path/to/paper.pdf --no-hybrid",
-        "  transcribe-cli /path/to/paper.pdf --json",
+        "  transcribe-cli /path/to/file.pdf",
+        "  transcribe-cli /path/to/report.hwp",
         "  transcribe-cli '{\"input\":\"/path/to/table.csv\"}'",
         "  printf '%s' '{\"input\":\"/path/to/paper.pdf\"}' | transcribe-cli",
         "",
-        "Supported inputs:",
-        "  .pdf   full extraction (text, tables, headings, reading order, equations, figures)",
-        "  .csv   deterministic conversion to a markdown table (.tsv too)",
+        `Supported formats (auto-detected, no engine choice): ${SUPPORTED_FORMATS_SENTENCE}.`,
+        "  .pdf                     -> opendataloader (OCR, complex tables, LaTeX formulas, figures)",
+        "  .hwp .hwpx .hml/.hwpml   -> kordoc (Hancom office documents)",
+        "  .docx .xls .xlsx         -> kordoc (Word / Excel)",
+        "  .csv .tsv                -> built-in deterministic table parser",
         "",
-        "For Word/HWP, export to PDF first. For Excel, save as CSV first.",
+        "Receipt (stdout, success):",
+        "  { success, format, engine, status, input, outputDir,",
+        "    artifacts: { markdown, json, images? }, metadata, warnings, elapsedMs }",
+        "  status is \"degraded\" when the parse succeeded but content is partial/low-fidelity.",
+        "",
+        "Failure: exit code != 0 and { success: false, error: { code, message } } on stdout.",
+        "  Codes: UNSUPPORTED_FORMAT, FILE_NOT_FOUND, PARSE_FAILED, ENCRYPTED_DOCUMENT,",
+        "         INVALID_INPUT, URL_INPUT, EMPTY_INPUT, JAVA_MISSING, and BACKEND_NOT_INSTALLED /",
+        "         BACKEND_START_FAILED / BACKEND_START_TIMEOUT / BACKEND_UNREACHABLE (PDF backend).",
         "",
         "Flags:",
-        "  --no-hybrid      Skip the AI backend; native engine only (digital-text PDFs)",
-        "  --json           Emit structured JSON (page numbers + bounding boxes) instead of markdown",
         "  --help, -h       Show help",
         "  --version, -v    Show version",
+        "",
+        "Escape hatch (not part of the normal agent workflow):",
+        "  --no-hybrid      PDF only: skip the AI backend (no OCR/formula enrichment)",
     ].join("\n");
 }

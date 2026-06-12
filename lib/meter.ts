@@ -1,8 +1,11 @@
 import type { MeterStats } from "./types.js";
 
 export function formatMeter(stats: MeterStats, elapsedMs: number): string {
-    const parts: string[] = [`transcribe-cli: format=${stats.format}`, `mode=${stats.mode}`];
+    const parts: string[] = [`transcribe-cli: format=${stats.format}`, `engine=${stats.engine}`];
 
+    if (stats.mode) {
+        parts.push(`mode=${stats.mode}`);
+    }
     if (stats.backend) {
         parts.push(`backend=${stats.backend}`);
     }

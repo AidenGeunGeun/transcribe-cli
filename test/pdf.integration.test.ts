@@ -20,7 +20,7 @@ function locateTestPdf(): string | null {
 const testPdf = locateTestPdf();
 
 describe.skipIf(testPdf === null)("runCli: live native PDF", () => {
-    it("converts a real PDF to markdown on stdout", async () => {
+    it("converts a real PDF and prints a receipt pointing at the artifacts", async () => {
         const result = await runCli({
             argv: [testPdf as string, "--no-hybrid"],
             env: {},
@@ -28,7 +28,12 @@ describe.skipIf(testPdf === null)("runCli: live native PDF", () => {
             packageRoot: getPackageRoot(),
         });
         expect(result.exitCode).toBe(0);
-        expect(result.stdout.length).toBeGreaterThan(0);
-        expect(result.stderr).toMatch(/format=pdf \| mode=native/);
+        const receipt = JSON.parse(result.stdout);
+        expect(receipt.success).toBe(true);
+        expect(receipt.format).toBe("pdf");
+        expect(receipt.engine).toBe("opendataloader");
+        expect(existsSync(receipt.artifacts.markdown)).toBe(true);
+        expect(existsSync(receipt.artifacts.json)).toBe(true);
+        expect(result.stderr).toMatch(/format=pdf \| engine=opendataloader \| mode=native/);
     }, 60_000);
 });

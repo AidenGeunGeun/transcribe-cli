@@ -1,7 +1,13 @@
-export type SupportedFormat = "pdf" | "csv";
+export type SupportedFormat = "pdf" | "csv" | "hwp" | "hwpx" | "hwpml" | "docx" | "xls" | "xlsx";
 export type PhaseGatedFormat = "url";
 export type DetectedFormat = SupportedFormat | PhaseGatedFormat | "unknown";
 export type FileSignature = "pdf" | "zip" | "ole" | "text" | "binary" | "unknown";
+
+/** Engine identifiers surfaced in the receipt. Stable values; agents may branch on them. */
+export type EngineName = "opendataloader" | "kordoc" | "builtin-csv";
+
+/** Formats dispatched to the kordoc engine. */
+export const KORDOC_FORMATS: ReadonlySet<SupportedFormat> = new Set(["hwp", "hwpx", "hwpml", "docx", "xls", "xlsx"]);
 
 export interface FormatDetectionResult {
     format: DetectedFormat;
@@ -12,12 +18,12 @@ export interface FormatDetectionResult {
     conversionHint?: string;
 }
 
+/**
+ * The agent request: the input path is the only meaningful processing field.
+ * (Engine behavior is config + the --no-hybrid escape-hatch flag, never request fields.)
+ */
 export interface TranscribeRequest {
     input: string;
-    /** Override the default engine mode. Omitted means "use config default". */
-    hybrid?: boolean;
-    /** Emit structured JSON (page + bounding boxes) instead of markdown. */
-    json?: boolean;
 }
 
 export interface CliExecutionResult {
@@ -25,6 +31,51 @@ export interface CliExecutionResult {
     stdout: string;
     stderr: string;
 }
+
+/** A warning surfaced in the receipt (normalized from whatever the engine reports). */
+export interface ReceiptWarning {
+    code?: string;
+    message: string;
+    page?: number;
+}
+
+/** Paths to the artifacts written for one conversion. */
+export interface ReceiptArtifacts {
+    markdown: string;
+    json: string;
+    /** Present when extracted figures/images were written to a sidecar directory. */
+    images?: string;
+}
+
+/**
+ * The success receipt printed to stdout. The top-level shape is identical for every
+ * engine; engine-specific richness lives inside the written JSON artifact.
+ */
+export interface SuccessReceipt {
+    success: true;
+    format: SupportedFormat;
+    engine: EngineName;
+    /** "ok", or "degraded" when the parse succeeded but content is partial/low-fidelity. */
+    status: "ok" | "degraded";
+    input: string;
+    outputDir: string;
+    artifacts: ReceiptArtifacts;
+    /** Whatever the engine exposes (title, author, pageCount, rows, ...). May be sparse, never absent. */
+    metadata: Record<string, unknown>;
+    warnings: ReceiptWarning[];
+    elapsedMs: number;
+}
+
+/** The failure receipt printed to stdout (exit code is nonzero). */
+export interface FailureReceipt {
+    success: false;
+    error: {
+        code: string;
+        message: string;
+    };
+}
+
+export type Receipt = SuccessReceipt | FailureReceipt;
 
 export interface EngineConfig {
     /** opendataloader hybrid backend: "docling-fast" (default heavy mode) or "off". */
@@ -84,30 +135,61 @@ export interface RunCliOptions {
     progressWriter?: (line: string) => void;
     /** Test seam: convert a PDF without touching the real engine. */
     convertPdf?: PdfConverter;
+    /** Test seam: parse a kordoc-routed document without touching the real engine. */
+    convertKordoc?: KordocConverter;
     /** Test seam: ensure the hybrid backend is up without spawning a real process. */
     ensureHybridServer?: HybridServerEnsure;
 }
 
 export interface PdfConvertOptions {
     inputPath: string;
-    asJson: boolean;
+    /** Input file stem; artifacts are written as <stem>.md / <stem>.json. */
+    stem: string;
+    /** Per-run output directory the artifacts are written into. */
+    outputDir: string;
     useHybrid: boolean;
     engine: EngineConfig;
     images: ImagesConfig;
-    /** Directory where external figures (and the JSON sidecar) are written. */
+    /** Directory where external figures are written (inside outputDir). */
     sidecarDir: string;
     /** URL of a running hybrid backend; required when useHybrid is true. */
     hybridUrl?: string;
     progressWriter?: (line: string) => void;
 }
 
-export interface ConvertOutcome {
-    /** Markdown or JSON text destined for stdout. */
-    output: string;
+export interface PdfConvertOutcome {
+    markdownPath: string;
+    jsonPath: string;
     figureCount: number;
+    /** Best-effort document metadata extracted from the engine's JSON output. */
+    metadata: Record<string, unknown>;
 }
 
-export type PdfConverter = (options: PdfConvertOptions) => Promise<ConvertOutcome>;
+export type PdfConverter = (options: PdfConvertOptions) => Promise<PdfConvertOutcome>;
+
+export interface KordocConvertOptions {
+    inputPath: string;
+    buffer: Buffer;
+    format: SupportedFormat;
+}
+
+export interface KordocImage {
+    filename: string;
+    data: Uint8Array;
+}
+
+export interface KordocOutcome {
+    markdown: string;
+    /** Structured rendering destined for the JSON artifact (blocks, outline, metadata, warnings). */
+    structured: Record<string, unknown>;
+    metadata: Record<string, unknown>;
+    warnings: ReceiptWarning[];
+    /** True when the parse succeeded but the content is partial/low-fidelity. */
+    degraded: boolean;
+    images: KordocImage[];
+}
+
+export type KordocConverter = (options: KordocConvertOptions) => Promise<KordocOutcome>;
 
 export interface HybridServerEnsureOptions {
     engine: EngineConfig;
@@ -125,7 +207,8 @@ export type HybridServerEnsure = (options: HybridServerEnsureOptions) => Promise
 
 export interface MeterStats {
     format: SupportedFormat;
-    mode: "hybrid" | "native" | "deterministic";
+    engine: EngineName;
+    mode?: "hybrid" | "native" | "deterministic";
     backend?: "reused" | "started";
     figureCount?: number;
     rows?: number;

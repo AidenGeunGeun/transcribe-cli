@@ -6,35 +6,30 @@ import type { PdfConvertOptions } from "../lib/types.js";
 function baseOptions(overrides: Partial<PdfConvertOptions> = {}): PdfConvertOptions {
     return {
         inputPath: "/tmp/paper.pdf",
-        asJson: false,
+        stem: "paper",
+        outputDir: "/tmp/out",
         useHybrid: false,
         engine: { ...DEFAULT_ENGINE_CONFIG },
         images: { ...DEFAULT_IMAGES_CONFIG },
-        sidecarDir: "/tmp/paper.imgs",
+        sidecarDir: "/tmp/out/paper.imgs",
         ...overrides,
     };
 }
 
 describe("buildConvertOptions", () => {
-    it("requests markdown to stdout by default", () => {
+    it("requests both renderings into the output dir in a single run", () => {
         const options = buildConvertOptions(baseOptions());
-        expect(options.format).toBe("markdown");
-        expect(options.toStdout).toBe(true);
+        expect(options.format).toEqual(["markdown", "json"]);
+        expect(options.outputDir).toBe("/tmp/out");
+        expect(options.toStdout).toBeUndefined();
         expect(options.quiet).toBe(true);
         expect(options.hybrid).toBeUndefined();
-    });
-
-    it("requests json into an output dir (not stdout, which json does not support)", () => {
-        const options = buildConvertOptions(baseOptions({ asJson: true }), "/tmp/json-out");
-        expect(options.format).toBe("json");
-        expect(options.outputDir).toBe("/tmp/json-out");
-        expect(options.toStdout).toBeUndefined();
     });
 
     it("wires external image output to the sidecar dir", () => {
         const options = buildConvertOptions(baseOptions());
         expect(options.imageOutput).toBe("external");
-        expect(options.imageDir).toBe("/tmp/paper.imgs");
+        expect(options.imageDir).toBe("/tmp/out/paper.imgs");
     });
 
     it("omits imageDir for embedded image output", () => {

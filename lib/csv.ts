@@ -5,6 +5,8 @@ export interface CsvConversion {
     markdown: string;
     rows: number;
     columns: number;
+    /** The parsed records (header row first), padded to the table width. */
+    records: string[][];
 }
 
 /**
@@ -42,6 +44,7 @@ export function convertCsvTextToMarkdown(text: string, delimiter: string): CsvCo
         markdown: `${lines.join("\n")}\n`,
         rows: records.length,
         columns: columnCount,
+        records: [header, ...bodyRecords],
     };
 }
 

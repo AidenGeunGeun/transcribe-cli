@@ -2,16 +2,23 @@
 
 ## Overview
 
-`transcribe-cli` turns a local PDF (or CSV/TSV) into markdown on stdout.
+`transcribe-cli` is an **agent-first** document parser: one local file in, one JSON **receipt** out.
+It detects the format itself, routes to the right engine internally, writes a markdown rendering and
+a structured JSON rendering to a per-run output directory, and prints a small receipt on stdout that
+points at those artifacts. Document content never goes to stdout.
 
-- PDFs are converted by [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf)
-  (Apache-2.0), a local Java engine wrapped by the `@opendataloader/pdf` npm package (the JAR is bundled).
-- Hybrid mode (default) routes pages through a local Python AI backend (docling + EasyOCR) for
-  scanned-page OCR, complex tables, LaTeX formulas, and figure descriptions. The CLI starts and reuses
-  that backend automatically.
-- Native mode (`--no-hybrid`) uses only the Java engine: fast, no backend, but no LaTeX formula extraction.
-- CSV/TSV is handled by a dependency-free, deterministic parser.
-- Local files only. URL input is rejected.
+Engines (the tool is a router/normalizer, not the author of the parsers):
+
+- **PDF** → [opendataloader-pdf](https://github.com/opendataloader-project/opendataloader-pdf)
+  (Apache-2.0), a local Java engine wrapped by the `@opendataloader/pdf` npm package (JAR bundled).
+  Hybrid mode (default) routes pages through a local Python AI backend (docling + EasyOCR) for
+  scanned-page OCR, complex tables, LaTeX formulas, and figure descriptions; the CLI starts and
+  reuses that backend automatically. `--no-hybrid` is a non-default escape hatch (Java engine only).
+- **HWP, HWPX, HWPML, DOCX, XLS, XLSX** → [kordoc](https://github.com/chrisryugj/kordoc) (MIT),
+  pure JS — no Java/Python needed for these formats.
+- **CSV/TSV** → a dependency-free, deterministic built-in parser.
+
+Local files only. URL input is rejected.
 
 ## Setup
 
@@ -22,8 +29,8 @@ npm install
 npm run build
 ```
 
-Java 11+ must be on PATH (`java -version`). The conversion engine is a bundled JAR; native mode needs
-nothing else.
+Java 11+ must be on PATH (`java -version`) for the PDF path only. kordoc formats and CSV need
+nothing beyond Node.
 
 Hybrid mode backend (optional, heavy — pulls docling + EasyOCR + models):
 
@@ -54,9 +61,10 @@ npm run build
 npm run typecheck
 npm test
 transcribe-cli /path/to/paper.pdf
-transcribe-cli /path/to/paper.pdf --no-hybrid
-transcribe-cli /path/to/paper.pdf --json
+transcribe-cli /path/to/report.hwp
+transcribe-cli /path/to/sheet.xlsx
 transcribe-cli /path/to/table.csv
+transcribe-cli '{"input":"/path/to/file.docx"}'
 ```
 
 ## Architecture
@@ -64,23 +72,41 @@ transcribe-cli /path/to/table.csv
 ```text
 cli.ts -> lib/app.ts (runCli orchestration)
   1. Parse argv / JSON request (bare path, JSON argv, JSON stdin)
-  2. Detect format (lib/format-detect.ts): PDF by magic bytes, CSV/TSV by extension
-  3. Dispatch:
-       PDF  -> lib/hybrid-server.ts (ensure backend up, unless --no-hybrid / engine.hybrid=off)
-            -> lib/pdf.ts (wrap @opendataloader/pdf convert())
-       CSV  -> lib/csv.ts (deterministic markdown table)
-  4. Emit markdown/JSON on stdout, a meter line on stderr (lib/meter.ts)
+  2. Detect format (lib/format-detect.ts): magic bytes first; ZIP/OLE containers are
+     disambiguated via kordoc's detectZipFormat/detectOle2Format (HWPX/XLSX/DOCX are all
+     ZIPs; HWP 5.x and XLS are both OLE2); extension as fallback
+  3. Create the per-run output dir (lib/receipt.ts): $TMPDIR/transcribe-cli-<stem>-XXXXXX
+  4. Dispatch:
+       PDF    -> lib/hybrid-server.ts (ensure backend up, unless --no-hybrid / engine.hybrid=off)
+              -> lib/pdf.ts (one @opendataloader/pdf convert() run writes BOTH <stem>.md and
+                 <stem>.json into the output dir; figures to <stem>.imgs/)
+       kordoc -> lib/kordoc.ts (kordoc parse(); CLI writes <stem>.md + <stem>.json artifacts,
+                 extracted images to <stem>.imgs/ with markdown links rewritten)
+       CSV    -> lib/csv.ts (deterministic markdown table + records JSON)
+  5. Emit the JSON receipt on stdout, a meter line on stderr (lib/meter.ts)
 ```
 
 Key contracts:
 
 - `runCli` returns `{ exitCode, stdout, stderr }`. The entrypoint writes them to the real streams.
-- Markdown uses the engine's `--to-stdout`. **JSON does not support `--to-stdout`** (returns empty),
-  so JSON conversions write to a temp dir and the `.json` file is read back. See `lib/pdf.ts`.
-- Test seams: `runCli` accepts `convertPdf` and `ensureHybridServer` so orchestration is testable
-  without Java or the Python backend.
+- **stdout is always a JSON receipt** (success or failure), shaped identically across engines:
+  `{ success, format, engine, status, input, outputDir, artifacts, metadata, warnings, elapsedMs }`.
+  Failure: `{ success: false, error: { code, message } }` + nonzero exit. Engine-specific richness
+  (PDF bounding boxes, kordoc block trees) lives in the written `<stem>.json` artifact, never in
+  top-level receipt fields.
+- `status: "degraded"` (kordoc paths) signals a successful but partial/low-fidelity parse:
+  image-based document, empty markdown, or content-loss warnings
+  (see `DEGRADED_WARNING_CODES` in `lib/kordoc.ts`).
+- Error codes are stable, one class per code: `UNSUPPORTED_FORMAT`, `FILE_NOT_FOUND`,
+  `PARSE_FAILED` (recognized format the engine could not parse — including kordoc's own
+  unsupported/corrupt verdicts after routing), `ENCRYPTED_DOCUMENT`, `INVALID_INPUT`,
+  `URL_INPUT`, `EMPTY_INPUT` (empty CSV), `JAVA_MISSING`, and the PDF backend codes
+  `BACKEND_NOT_INSTALLED` / `BACKEND_START_FAILED` / `BACKEND_START_TIMEOUT` /
+  `BACKEND_UNREACHABLE`.
+- Test seams: `runCli` accepts `convertPdf`, `convertKordoc`, and `ensureHybridServer` so
+  orchestration is testable without Java, the Python backend, or real documents.
 
-## Hybrid backend lifecycle
+## Hybrid backend lifecycle (PDF path only)
 
 - `ensureHybridServer` health-checks `GET http://host:port/health`. If healthy, it is reused.
 - Otherwise the backend is spawned detached with enrichment flags (`opendataloader-pdf-hybrid --host H
@@ -120,27 +146,43 @@ Key contracts:
 
 ## Output contract
 
-- stdout: markdown, or JSON with `--json`.
-- stderr: one meter line, e.g. `format=pdf | mode=hybrid | backend=reused | figures=2 | elapsed=4.1s`.
-- Figures: with `images.output=external`, written to `<input-dir>/<name>.imgs/` and linked in the markdown.
+- stdout: one JSON receipt (success or failure). Never document content.
+- stderr: one meter line, e.g. `format=pdf | engine=opendataloader | mode=hybrid | backend=reused | figures=2 | elapsed=4.1s`.
+- Artifacts: `<outputDir>/<stem>.md`, `<outputDir>/<stem>.json`, and (when figures/images exist)
+  `<outputDir>/<stem>.imgs/`, referenced from the receipt and linked from the markdown. The output
+  dir persists after the run (it is a temp dir; nothing cleans it eagerly).
 
 ## Testing
 
-- `vitest` covers format detection, CSV conversion, config parsing/validation, PDF option mapping,
-  the hybrid-binary resolver, and full `runCli` orchestration via injected seams (no Java/Python needed).
+- `vitest` covers format detection (incl. ZIP/OLE container routing), CSV conversion, config
+  parsing/validation, PDF option mapping, the kordoc adapter mapping (success/degraded/error codes,
+  via a mocked engine), the hybrid-binary resolver, and full `runCli` orchestration via injected
+  seams (no Java/Python/real documents needed) — receipt shape, artifact writing, failure receipts.
 - `test/pdf.integration.test.ts` runs a real native conversion when a PDF is available
   (`TRANSCRIBE_TEST_PDF`, or `/tmp/odl-pdf/samples/pdf/lorem.pdf`); it skips otherwise.
+
+## Known format-quality notes (smoke-tested on real documents)
+
+- HWP/HWPX: strong — text, merged/rowspan tables (HTML tables where spans require it), images
+  extracted and linked. HWP 3.x routes via content signature.
+- DOCX: text, tables, Korean content, and core metadata are correct; paragraph **heading styles
+  flatten to plain paragraphs** (no `#` levels) in kordoc's markdown.
+- XLS/XLSX: sheets render as `## <sheet name>` + markdown table; XLSX exposes rich doc metadata.
+- HWPML (.hml): paragraphs/text parse; document metadata (title/author) is not surfaced.
+- kordoc does no OCR/LaTeX for office/HWP formats; image-based documents come back `degraded`.
+  PDF keeps OCR/formula strengths via opendataloader hybrid.
 
 ## Troubleshooting
 
 - **Hybrid backend won't start** — confirm `scripts/install.sh --with-hybrid` ran; check
   `$TMPDIR/transcribe-cli-hybrid.log`; fall back with `--no-hybrid`.
 - **Equations come out as plain text** — you are in native mode (or `hybridMode=auto`). Use hybrid mode
-  with `hybridMode=full`.
-- **Java not found** — install JDK 11+.
-- **Encrypted PDF** — `qpdf --decrypt in.pdf out.pdf`, then retry.
-- **Workspace note** — inside the `/tools` npm workspace, `@opendataloader/pdf` (and its JAR) hoist to the
-  workspace-root `node_modules`. That is expected; Node resolves it at runtime.
+  with `hybridMode=full`. (PDF only; kordoc formats have no formula OCR.)
+- **Java not found** — install JDK 11+ (PDF path only).
+- **Encrypted/DRM document** — PDFs: `qpdf --decrypt in.pdf out.pdf`, then retry. HWP/office DRM is
+  rejected with `ENCRYPTED_DOCUMENT`.
+- **Workspace note** — inside the `/tools` npm workspace, `@opendataloader/pdf` (and its JAR) and
+  `kordoc` hoist to the workspace-root `node_modules`. That is expected; Node resolves them at runtime.
 
 ## Device / accelerator
 
@@ -153,7 +195,10 @@ specific machine benefits. The CLI passes `--device <device>` when starting the 
 
 - The npm package `@opendataloader/pdf` bundles the engine JAR; upgrading the dep upgrades the engine.
 - After bumping `@opendataloader/pdf`, run `npm test` and a real conversion (native + hybrid) to confirm
-  the option flags (`--to-stdout`, `--hybrid`, `--hybrid-mode`, `--image-*`) still behave the same.
+  the option flags (`--format`, `--output-dir`, `--hybrid`, `--hybrid-mode`, `--image-*`) still behave
+  the same — the PDF path relies on one run emitting both `markdown` and `json` into `--output-dir`.
+- After bumping `kordoc`, re-run the unit suite and spot-check one real HWP/HWPX/DOCX/XLSX file each;
+  verify `parse`/`detectZipFormat`/`detectOle2Format` signatures and the `ParseResult` shape.
 - Hybrid backend deps (`docling[easyocr]`) are heavy; keep them opt-in via `--with-hybrid`.
 
 ## Code style
