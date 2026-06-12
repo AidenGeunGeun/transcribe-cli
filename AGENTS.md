@@ -165,10 +165,13 @@ Key contracts:
 
 - HWP/HWPX: strong — text, merged/rowspan tables (HTML tables where spans require it), images
   extracted and linked. HWP 3.x routes via content signature.
-- DOCX: text, tables, Korean content, and core metadata are correct; paragraph **heading styles
-  flatten to plain paragraphs** (no `#` levels) in kordoc's markdown.
+- DOCX: text, tables, Korean content, core metadata, and real Word heading styles (Heading 1/2/3
+  → `#`/`##`/`###`) are all correct (verified with a heading-styled probe doc). Note: a paragraph
+  only becomes a markdown heading if the source applied a real heading style — `python-docx`-style
+  generated docs that use no heading styles correctly render as plain paragraphs.
 - XLS/XLSX: sheets render as `## <sheet name>` + markdown table; XLSX exposes rich doc metadata.
-- HWPML (.hml): paragraphs/text parse; document metadata (title/author) is not surfaced.
+- HWPML (.hml): paragraphs/text parse. Metadata surfacing is unverified against a real-world `.hml`
+  (only a constructed sample was available); do not assume a gap without a genuine repro.
 - kordoc does no OCR/LaTeX for office/HWP formats; image-based documents come back `degraded`.
   PDF keeps OCR/formula strengths via opendataloader hybrid.
 
